@@ -13,7 +13,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { createConnection, createServer } from "node:net";
-import { ownHome, runGroup, testEnv } from "./test-group.mjs";
+import { FAILED } from "../test/file-times.mjs";
+import { ownHome, runGroup, shardOf, testEnv } from "./test-group.mjs";
 
 /** Something listens on this port of this computer. */
 const answers = (port) =>
@@ -56,7 +57,9 @@ const TIMES = "node_modules/.cache/friday-test-times.json";
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return {}; } };
 const known = readJson(TIMES);
 const key = (f) => path.relative(process.cwd(), path.resolve(f)).split(path.sep).join("/");
-const files = (named.length ? named : readdirSync("test").filter((f) => f.endsWith(".test.ts")).sort().map((f) => `test/${f}`))
+// FRIDAY_TEST_SHARD=2/3 runs the second third of them: GitHub splits each system's run over three machines.
+const all = readdirSync("test").filter((f) => f.endsWith(".test.ts")).sort().map((f) => `test/${f}`);
+const files = (named.length ? named : shardOf(all, process.env.FRIDAY_TEST_SHARD))
   .map((f, i) => ({ f, i, ms: known[key(f)] ?? Infinity }))
   .sort((a, b) => b.ms - a.ms || a.i - b.i)
   .map((x) => x.f);
@@ -94,14 +97,26 @@ const perTest = Number(process.versions.node.split(".")[0]) >= 24 ? 180_000 : 60
 // FRIDAY_TEST_AT_ONCE sets it on a computer already busy with something else: the release export ran six at once beside other work and
 // about fifty tests that start Friday timed out, each passing alone (2026-12-18).
 const atOnce = Number(process.env.FRIDAY_TEST_AT_ONCE) || Math.min(6, Math.max(2, availableParallelism()));
-const code = await runGroup(
-  [tsx, "--import", "./test/css.mjs", ...standIn, "--test", "--test-force-exit", `--test-timeout=${perTest}`, `--test-concurrency=${atOnce}`, "--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=./test/file-times.mjs", `--test-reporter-destination=${timesOut}`, ...files],
-  { env, minutes: Number(process.env.FRIDAY_TEST_RUN_MIN) || 25, label: "npm test (FRIDAY_TEST_RUN_MIN)" },
-);
+const run = (which, atATime, out, minutes) =>
+  runGroup(
+    [tsx, "--import", "./test/css.mjs", ...standIn, "--test", "--test-force-exit", `--test-timeout=${perTest}`, `--test-concurrency=${atATime}`, "--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=./test/file-times.mjs", `--test-reporter-destination=${out}`, ...which],
+    { env, minutes, label: "npm test (FRIDAY_TEST_RUN_MIN)" },
+  );
+const code = await run(files, atOnce, timesOut, Number(process.env.FRIDAY_TEST_RUN_MIN) || 25);
+const { [FAILED]: failed = [], ...fresh } = readJson(timesOut);
+rmSync(timesOut, { force: true });
+// On GitHub, the files that failed are run once more, alone, to say what kind of failure it is. The run fails either way: a test
+// that passes alone has still found something (0.4.23's were real bugs), only the cause is load or timing rather than the change.
+if (code === 1 && process.env.GITHUB_ACTIONS && failed.length && failed.length <= 10) {
+  console.log(`\nRunning again alone, to tell a failure from a slow machine: ${failed.join(", ")}`);
+  const again = `${timesOut}.again`;
+  const second = await run(failed, 1, again, 10);
+  const still = second === 0 ? [] : (readJson(again)[FAILED] ?? failed);
+  rmSync(again, { force: true });
+  for (const f of failed) console.log(`::error file=${f}::${still.includes(f) ? "Fails alone too: the change or this system breaks it." : "Passes alone: it fails only under load or by timing."}`);
+}
 ownRedis?.kill();
 homeGone();
-const fresh = readJson(timesOut);
-rmSync(timesOut, { force: true });
 if (Object.keys(fresh).length) {
   try {
     mkdirSync(path.dirname(TIMES), { recursive: true });

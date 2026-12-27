@@ -369,7 +369,9 @@ export function useShortcuts({
     fetch(`/api/sessions/${encodeURIComponent(sid)}/repo?op=commands&lane=${encodeURIComponent(lane)}&invite=${encodeURIComponent(invite)}`)
       .then((r) => r.json() as Promise<{ output?: string }>)
       .then((d) => {
-        const list = (JSON.parse(d.output ?? "{}") as { commands?: ToolCommand[] }).commands;
+        const { commands: list, partial } = JSON.parse(d.output ?? "{}") as { commands?: ToolCommand[]; partial?: boolean };
+        // Some of its skills hadn't come yet (Codex still starting): asked again the next time the menu opens.
+        if (partial) askedCmds.current = { at: 0, lane };
         const fresh = { lane, list: Array.isArray(list) ? list : [] };
         // An empty answer (the tool not started yet) doesn't wipe a list it gave before.
         if (fresh.list.length || !known) setToolCmds(fresh);
@@ -420,7 +422,6 @@ export function useShortcuts({
             .filter((c) => c.name.toLowerCase().startsWith(open.query))
             // In the order a person scans for one: Claude Code lists its built-in ones after every skill and plugin.
             .sort((a, b) => a.name.localeCompare(b.name))
-            .slice(0, 80)
             .map((c) => ({ key: `tool:${c.name}`, label: c.insert.trim(), hint: c.hint ? `${c.hint} · ${c.description}` : c.description, icon: (c.insert.startsWith("$") ? "skills" : "terminal") as IconName, pick: () => write(c.insert) })),
         ]
       : open?.kind === "command" && commands

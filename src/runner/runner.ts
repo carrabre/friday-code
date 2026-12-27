@@ -36,6 +36,7 @@ import { claudeSettings, hooksPlugin, type ClaudeSettings } from "./claude-setti
 import { limitHit, policyFlagged } from "../limit-reset.js";
 import { shellName } from "./background.js";
 import { acpAnswerMs, Prespawn, spawnCli, stillRunning, WarmAcp, WarmClaude, type AcpHow, type CliProcess, type ServerState } from "./spawn-cli.js";
+import { codexSkills } from "./codex-skills.js";
 import { CODEX_BUILTINS, expandCommand, skillCommands, toolCommandsIn } from "./tool-commands.js";
 import { skillsNote } from "./shared-skills.js";
 import { repoRulesFor } from "./repo-rules.js";
@@ -391,6 +392,8 @@ export function computerRefused(own: EngineMode, now: EngineMode): string {
 const TERMINAL_ONLY = new Set(["doctor", "color"]);
 /** How long a command list read from a tool's folders is kept before they are read again. */
 const SCAN_MS = 15_000;
+/** How long the menu waits for Codex to list its skills before it opens on the folders' own; Codex's list is there the next time. */
+const CODEX_SKILLS_MS = 4_000;
 
 /**
  * The `/` commands a tool spoken to over ACP last listed, by tool. It says them only once a conversation is open, and opening
@@ -1862,6 +1865,19 @@ export class Runner {
     return p;
   }
 
+  /** Codex's own list of its skills (codex-skills.ts), the one ask under way or just answered shared by every menu opened meanwhile. */
+  private skillsAsked: { at: number; p: Promise<ToolCommand[] | null> } | null = null;
+  /** The last list went out without Codex's skills, which hadn't come yet: the page asks again at the next look. */
+  private skillsPartial = false;
+  private askSkills(): Promise<ToolCommand[] | null> {
+    if (this.skillsAsked && Date.now() - this.skillsAsked.at < SCAN_MS) return this.skillsAsked.p;
+    const { env } = this.spawnOptions();
+    const asked = { at: Date.now(), p: codexSkills(this.launch!, { cwd: this.opts.cwd, env }).catch(() => null) };
+    // Counted from its answer: one that took longer than SCAN_MS to come would otherwise be asked for afresh each time.
+    void asked.p.then(() => (asked.at = Date.now()));
+    return (this.skillsAsked = asked).p;
+  }
+
   private async toolCommands(): Promise<ToolCommand[]> {
     const tool = this.opts.tool;
     if (tool === "claude") {
@@ -1879,8 +1895,17 @@ export class Runner {
     if (this.scanned && Date.now() - this.scanned.at < SCAN_MS) return this.scanned.list;
     let list: ToolCommand[] = [];
     // Codex's own /review and /compact first, over its app-server (not `codex exec`, which has neither).
-    if (tool === "codex" || tool === "cursor")
-      list = [...(tool === "codex" && !this.legacyCodex ? CODEX_BUILTINS : []), ...(await toolCommandsIn(tool, this.opts.cwd)).map(({ name, description, hint, insert }) => ({ name, description, ...(hint ? { hint } : {}), insert }))];
+    if (tool === "codex" || tool === "cursor") {
+      const found = await toolCommandsIn(tool, this.opts.cwd);
+      const row = ({ name, description, hint, insert }: ToolCommand): ToolCommand => ({ name, description, ...(hint ? { hint } : {}), insert });
+      const builtin = tool === "codex" && !this.legacyCodex ? CODEX_BUILTINS : [];
+      const asked = tool === "codex" && !this.legacyCodex && !this.opts.sandbox && this.launch.command ? this.askSkills() : null;
+      const theirs = asked && (await Promise.race([asked, new Promise<undefined>((r) => setTimeout(() => r(undefined), CODEX_SKILLS_MS).unref?.())]));
+      list = [...builtin, ...found.filter((c) => !theirs || c.kind === "prompt").map(row), ...(theirs ?? [])];
+      // Codex still starting: the folders' own for now, and not kept, so the next look has Codex's.
+      this.skillsPartial = theirs === undefined;
+      if (this.skillsPartial) return list;
+    }
     // Over ACP: what the tool listed last, and the skills in its own folder, which it takes as /name.
     else if (tool && ADAPTERS[tool].interactive) {
       const known = await knownCommands(tool);
@@ -2576,7 +2601,7 @@ export class Runner {
     }
     if (m.kind === "repo" && m.op === "commands") {
       void this.toolCommands().then(
-        (commands) => this.send({ kind: "repo.result", id: m.id, output: JSON.stringify({ commands }) }),
+        (commands) => this.send({ kind: "repo.result", id: m.id, output: JSON.stringify({ commands, ...(this.skillsPartial ? { partial: true } : {}) }) }),
         () => this.send({ kind: "repo.result", id: m.id, output: JSON.stringify({ commands: [] }) }),
       );
       return;

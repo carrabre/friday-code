@@ -73,7 +73,8 @@ async function skills(dir: string, insert: (name: string) => string): Promise<Fo
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   const out: FoundCommand[] = [];
   for (const e of entries) {
-    if (!e.isDirectory() || e.name.startsWith(".")) continue;
+    // A linked folder too: people keep one copy of a skill and link it into each tool.
+    if (!(e.isDirectory() || e.isSymbolicLink()) || e.name.startsWith(".")) continue;
     const file = path.join(dir, e.name, "SKILL.md");
     const text = await readFile(file, "utf8").catch(() => null);
     if (text === null) continue;
@@ -86,7 +87,7 @@ async function skills(dir: string, insert: (name: string) => string): Promise<Fo
 
 /**
  * Codex: its prompts (~/.codex/prompts, `/prompts:<name>` as its terminal names them) and skills (`$<name>`, its own way of
- * calling one, which it reads in any message). Cursor: its commands (the project's .cursor/commands, then the person's) and
+ * calling one, which it reads in any message; Codex's own list of them is asked for first, codex-skills.ts). Cursor: its commands (the project's .cursor/commands, then the person's) and
  * skills. The first of a name wins: the project's over the person's.
  */
 export async function toolCommandsIn(tool: "codex" | "cursor", cwd: string, home = homedir()): Promise<FoundCommand[]> {
