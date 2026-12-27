@@ -59,6 +59,8 @@ test("the server answers before what was going is brought back; only sessions th
   const asks = (await first.post("/api/sessions", { title: "Asks" })).sessionId;
   await first.app.store.append(asks, tool, { type: "engine.approval", id: "a1", scope: "commands", items: ["npm publish"] });
   for (let i = 0; i < 100 && !(await first.kv.redis.sismember("friday:asks", asks)); i++) await new Promise((r) => setTimeout(r, 10));
+  // The one look at every session there is, once ever and 15 s after a start (app.ts fork-links), done already: a slow machine is still here then.
+  await first.kv.redis.set("friday:fork-links:1", "1");
   await first.close();
 
   // Started again, what was going held back until the test lets it go.
