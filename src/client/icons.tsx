@@ -250,6 +250,7 @@ const paths = {
   hand: <path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-.5a6 6 0 0 1-4.9-2.5L2.5 14a1.5 1.5 0 0 1 2.4-1.8L8 15" />,
   zap: <path d="M13 3 5 13h6l-1 8 8-10h-6Z" />,
   /** Automations: a clock that comes round again (Arun's own, 2026-12-09: "add this icon for the automations rail"). */
+  factory: <path d="M2 20C2 21.1046 2.89543 22 4 22H20C21.1046 22 22 21.1046 22 20V8L15 13V8L8 13V4C8 2.89543 7.10457 2 6 2H4C2.89543 2 2 2.89543 2 4V20ZM17 18H18M12 18H13M7 18H8" />,
   automations: <path d="M22.7 11.5L20.7005 13.5L18.7 11.5M20.9451 13C20.9814 12.6717 21 12.338 21 12C21 7.02944 16.9706 3 12 3C7.02944 3 3 7.02944 3 12C3 16.9706 7.02944 21 12 21C14.8273 21 17.35 19.6963 19 17.6573M12 7V12L15 14" />,
   /** A battery on its side, for a computer running on it (MachinesMap). */
   battery: <path d="M4 7h13a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 17 17H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 7ZM21.5 10.5v3M6 10v4" />,
@@ -303,6 +304,7 @@ const paths = {
   // A paperclip: a message's attachments (Details' Messages list).
   paperclip: <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />,
   message: <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H9l-5 4Z" />,
+  calendar: <path d="M5.5 5.5h13A1.5 1.5 0 0 1 20 7v11.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V7a1.5 1.5 0 0 1 1.5-1.5ZM4 10h16M8 3.5v4M16 3.5v4" />,
   mail: <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5zM4.5 7.5 12 13l7.5-5.5" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
   help: (

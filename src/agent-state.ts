@@ -89,6 +89,8 @@ export function heldOn(state: SessionState, lane: string): Held | null {
   if (ask) return ask;
   const run = runOf(state, lane);
   if (state.asks?.[lane]?.questions.length && run.status !== "running") return { kind: "ask", ...stewards(state, lane) };
+  // A crew mate at its limit, waiting for a yes to go on with a fallback (crew-limits.ts).
+  if (state.switchAsks?.[lane] && run.status !== "running") return { kind: "ask", ...stewards(state, lane) };
   if ((state.peersHeld ?? []).some((h) => h.lane === lane)) return { kind: "message", ...stewards(state, lane) };
   if (run.status === "waiting_for_human") return { kind: "turn", ...stewards(state, lane) };
   return null;

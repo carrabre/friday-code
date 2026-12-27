@@ -60,7 +60,7 @@ export function BudgetFields({ value, onChange, tool, model }: { value: MateBudg
               ))}
             </span>
           </div>
-          <small className="tb-help">How much of its five-hour or weekly limit it may use, so some is left for you.</small>
+          <small className="tb-help">How much of its five-hour or weekly limit it may use, so some is left for you. At that mark it does what When it runs out says: a fallback, a question to you, or a wait.</small>
         </div>
       )}
       <div className="tb-row">
@@ -103,7 +103,7 @@ export function BudgetFields({ value, onChange, tool, model }: { value: MateBudg
         </div>
       </div>
       <small className="tm-checkin-note">
-        At a cap or outside its hours it finishes the step it's on, keeps what's queued and carries on in its next window, or the next day. A message from you still goes through. Times are yours ({tz}).
+        At its daily cap or outside its hours it finishes the step it's on, keeps what's queued and carries on in its next window, or the next day. A message from you still goes through. Times are yours ({tz}).
       </small>
     </fieldset>
   );

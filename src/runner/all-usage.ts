@@ -102,7 +102,7 @@ const empty = (): Store => ({ v: 2, models: [], sessions: [], files: {}, replies
 
 const storeFile = () => path.join(process.env.FRIDAY_STATE_DIR || path.join(homedir(), ".friday"), "usage-logs.json");
 
-interface Root {
+export interface Root {
   tool: "claude" | "codex";
   /** The folder the logs are in, links followed. */
   dir: string;

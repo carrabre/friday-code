@@ -1,5 +1,7 @@
 import { MAIN_LANE, type SessionEvent } from "./types.js";
 import { cardTextFor } from "./ade.js";
+import { lightDiffs, lightFiles } from "./session/patches.js";
+import type { SessionState } from "./session/projection.js";
 
 /**
  * What the phone is sent of a session's log on joining (`/ws?…&view=phone`), instead of all of it.
@@ -12,7 +14,7 @@ import { cardTextFor } from "./ade.js";
  * So it gets the newest `perLane` of those per lane, with the bulky fields cut to what it shows: a screenful, so the session
  * opens at once, and the rest a page at a time as the person scrolls up (`phonePage`, `GET /api/sessions/:sid/history`).
  */
-export const PHONE_TYPES = new Set(["instruction", "suggestion", "agent.message", "tool.result", "run.ended", "folder.committed", "control.granted", "agent.task", "run.pause", "run.cancel", "mesh.posted", "peer.sent", "peer.held", "chat", "ui.card", "proof.clip", "proof.status", "proof.tests", "board.posted", "proof.verdict", "instruction.withdrawn"]);
+export const PHONE_TYPES = new Set(["instruction", "suggestion", "agent.message", "tool.result", "run.ended", "folder.committed", "control.granted", "agent.task", "run.pause", "run.cancel", "mesh.posted", "peer.sent", "peer.held", "chat", "ui.card", "proof.clip", "proof.status", "proof.tests", "board.posted", "proof.verdict", "instruction.withdrawn", "split.proposed", "split.answered", "ask.cleared"]);
 /** Subagents and background commands (the phone's Background tasks sheet) and stops, kept apart from the per-lane count so a busy tray never pushes the chat out. */
 const SIDE_TYPES = new Set(["agent.task", "run.pause", "run.cancel"]);
 const SIDE_PER_LANE = 80;
@@ -58,6 +60,43 @@ export function phonePage(events: SessionEvent[], lane: string, before: number, 
   return { events: kept.reverse(), more };
 }
 
+/**
+ * What a phone's open chat is sent as things land (`/ws?…&view=phone`), cut down as its first page is: events went out whole, about
+ * ten times what the phone draws of them, and the state after nearly every one carried the project's memory and who wrote which
+ * line, up to 340 KB a push that nothing on the phone reads (measured 2026-12-24 on the 14 longest real sessions).
+ *
+ * `light`: a phone that reads change sets for itself (`GET /api/sessions/:sid/changes`) is sent them by name and counts.
+ */
+export function phoneFeed(light: boolean) {
+  const calls: Calls = new Map();
+  const note = (e: SessionEvent) => {
+    if (e.body.type !== "agent.message") return;
+    for (const c of e.body.toolCalls) calls.set(c.id, { name: c.name, arguments: c.arguments, ts: e.ts });
+    // Only calls still waiting for their result are read back; the newest few hundred cover any turn's worth at once.
+    for (const id of calls.keys()) {
+      if (calls.size <= 400) break;
+      calls.delete(id);
+    }
+  };
+  return {
+    /** The newest of the log on joining, so a result that lands later finds its call. */
+    joined: (events: readonly SessionEvent[]) => events.slice(-400).forEach(note),
+    event(e: SessionEvent): SessionEvent {
+      note(e);
+      if (e.body.type === "agent.diff") return light ? { ...e, body: { ...e.body, files: lightFiles(e.body.files, e.seq) } } : e;
+      const out = PHONE_TYPES.has(e.body.type) ? slim(e, calls) : e;
+      if (e.body.type === "tool.result") calls.delete(e.body.callId);
+      return out;
+    },
+    state(st: SessionState, diffs: boolean): SessionState {
+      const { memory: _m, claims: _c, wrote: _w, splitThreads: _s, ...rest } = st as SessionState & Record<string, unknown>;
+      return { ...rest, diffs: diffs ? (light ? lightDiffs(st.diffs) : st.diffs) : {} } as SessionState;
+    },
+  };
+}
+
+type Calls = Map<string, { name: string; arguments: string; ts: number }>;
+
 /** Each tool call's name and arguments, by its id: what a result's card is read with. */
 function callsById(events: readonly SessionEvent[]): Map<string, { name: string; arguments: string; ts: number }> {
   const m = new Map<string, { name: string; arguments: string; ts: number }>();
@@ -86,6 +125,9 @@ function slim(e: SessionEvent, calls?: Map<string, { name: string; arguments: st
     const { reasoning: _, ...rest } = b;
     return { ...e, body: { ...rest, toolCalls: b.toolCalls.map((c) => ({ ...c, arguments: PLAN_TOOL.test(c.name) ? planOnly(c.arguments) : ARTIFACT_TOOL.test(c.name) ? artifactOnly(c.arguments) : gistOnly(c.arguments) })) } };
   }
+  // A held split's threads by name, what each is for and waits on: their whole briefs stay on the computer (SplitCard.tsx).
+  if (b.type === "split.proposed") return { ...e, body: { type: b.type, id: b.id, fromLane: b.fromLane, fromName: b.fromName, threads: b.threads.map((t) => ({ title: t.title, does: t.does.slice(0, GIST_CHARS * 2), task: "", ...(t.after?.length ? { after: t.after } : {}), ...(t.tool ? { tool: t.tool } : {}), ...(t.model ? { model: t.model } : {}) })), ...(b.tool ? { tool: b.tool } : {}) } };
+  if (b.type === "split.answered") return { ...e, body: { type: b.type, id: b.id, answer: b.answer } };
   // Friday's check of a run (verdict.ts): the phone says its phase in one line, never its stages, checks and files.
   if (b.type === "proof.verdict") return { ...e, body: { type: "proof.verdict", run: b.run, root: b.root, try: b.try, phase: b.phase, ...(b.why ? { why: b.why.slice(0, GIST_CHARS * 2) } : {}) } as typeof b };
   return e;

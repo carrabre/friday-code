@@ -237,6 +237,37 @@ test("signing in with OAuth: discovery, registration, PKCE, the token used to te
     assert.equal(mounted.headers!.Authorization, "Bearer tok-2");
     const again = (await C.mountedServers("codex")).find((m) => m.name === c.name)!;
     assert.equal(again.headers!.Authorization, "Bearer tok-2", "and keeps it, rather than refreshing every turn");
+    // Two at once refresh it once: a provider that hands out a new refresh token each time refuses the second.
+    const file = path.join(process.env.FRIDAY_STATE_DIR!, "connections.json");
+    const set = async (over: Record<string, unknown>) => {
+      const s = JSON.parse(await readFile(file, "utf8")) as { servers: import("../src/runner/connections.js").Connection[] };
+      Object.assign(s.servers.find((x) => x.id === c.id)!.oauth!, over);
+      await writeFile(file, JSON.stringify(s));
+    };
+    const find = async () => (await C.readStore()).servers.find((x) => x.id === c.id)!;
+    await set({ expiresAt: Date.now() + 1000 });
+    const had = issued;
+    const [a1, a2] = await Promise.all([C.authHeaders(await find()), C.authHeaders(await find())]);
+    assert.equal(issued, had + 1);
+    assert.deepEqual(a1, a2);
+    // The provider can't be reached: nothing is said to be over.
+    const token = `${base}/token`;
+    await set({ expiresAt: Date.now() + 1000, tokenEndpoint: "http://127.0.0.1:1/token" });
+    assert.ok((await C.mountedServers("codex")).some((m) => m.id === c.id));
+    assert.equal((await find()).status?.ok, true);
+    // Refused for good: signed out, said on the Plugins page, and not handed to a tool.
+    await set({ tokenEndpoint: token, refreshToken: "gone" });
+    const both = await Promise.all([C.mountedServers("codex"), C.mountedServers("codex")]);
+    assert.ok(both.every((l) => !l.some((m) => m.id === c.id)), "two at once agree it is out");
+    assert.deepEqual([(await find()).status?.ok, (await find()).status?.kind], [false, "signin"]);
+    // One that renews after all is signed in, whatever its last test said.
+    await set({ refreshToken: "r1" });
+    assert.ok((await C.mountedServers("codex")).some((m) => m.id === c.id));
+    assert.equal((await find()).status?.ok, true);
+    // Run out, with nothing to renew it with (Vercel's own had been so for weeks and showed fine).
+    await set({ refreshToken: undefined, expiresAt: Date.now() - 1000 });
+    assert.ok(!(await C.mountedServers("codex")).some((m) => m.id === c.id));
+    assert.equal((await find()).status?.kind, "signin");
   } finally {
     server.closeAllConnections();
     server.close();

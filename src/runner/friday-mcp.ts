@@ -6,8 +6,10 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { fridayHome, personHome } from "../own-home.js";
 import { COPILOT_PLUGIN } from "./copilot-hook.js";
+import { SCREEN_FILES } from "./screen-way.js";
 import { PI_STOP_SOURCE } from "./pi-hook.js";
 import { STOP_SHIM } from "./hook-script.js";
+import { answerScreen, SCREEN_HOOK_PATH } from "./screen-hook.js";
 import { answerStop, STOP_PATH } from "./stop-hook.js";
 
 /**
@@ -39,7 +41,7 @@ export interface MeshAnswer {
   /** From the server: an action for this runner to do on its computer (agent-mesh.ts computerAsk, computer.ts). */
   computer?: import("./computer.js").ComputerAct;
   /** From the server: a go-ahead to ask the person before the tool is called again with `pass` (agent-mesh.ts MeshResult, chrome-link.ts). */
-  goAhead?: { tag: import("../guardrails.js").GoAhead; item: string; why: string; pass: string };
+  goAhead?: { tag: import("../guardrails.js").GoAhead; item: string; /** The rest of a long one, shown after it. */ more?: string[]; /** Only the person's own press says yes. */ hostsOwn?: boolean; why: string; pass: string };
   /** The same answer as facts, for the `friday` command's --json: only when it was asked for (CallHow.data). */
   data?: unknown;
   /** Friday couldn't be reached, so this says nothing about the tools or the call: never read as an empty list. */
@@ -390,6 +392,13 @@ export async function ensureCopilotPlugin(): Promise<string> {
   return folder;
 }
 
+/** The files a tool that asks nobody is checked with (screen-way.ts), in their folder, one for every lane. */
+export async function ensureScreenFiles(): Promise<string> {
+  const folder = stateDir();
+  await Promise.all(Object.entries(SCREEN_FILES).map(([name, text]) => keepScript(path.join(folder, name), text)));
+  return folder;
+}
+
 /** Pi's extension with the Stop hook (pi-hook.ts) on disk, one for every lane. */
 export async function ensurePiStop(): Promise<string> {
   return keepScript(path.join(stateDir(), "friday-pi-stop.js"), PI_STOP_SOURCE);
@@ -438,6 +447,7 @@ function serve(): Promise<number> {
 
 async function answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   if (req.url === STOP_PATH) return answerStop(req, res).catch(() => void res.destroy());
+  if (req.url === SCREEN_HOOK_PATH) return answerScreen(req, res).catch(() => void res.destroy());
   const m = /^\/mesh\/([\w-]{16,})\/(tools|call|cancel|keep|hook|ask|guard)$/.exec(req.url ?? "");
   const h = m ? handlers.get(m[1]!) : undefined;
   if (!m || !h || req.method !== "POST") {

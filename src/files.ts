@@ -77,6 +77,19 @@ export class FileStore {
     return meta;
   }
 
+  /** One file gone, for good: its bytes first, so a failure in between never leaves them with nothing naming them. That it was is kept (`deleted`). */
+  async remove(sid: string, id: string): Promise<void> {
+    if (!SAFE_ID.test(id)) return;
+    await this.blobs.remove(this.key(sid, id));
+    await this.blobs.remove(this.key(sid, `${id}.json`));
+    await this.blobs.put(this.key(sid, `${id}.deleted`), Buffer.from("1"), "text/plain").catch(() => {});
+  }
+
+  /** Whether somebody deleted it, rather than it never having been here. */
+  async deleted(sid: string, id: string): Promise<boolean> {
+    return SAFE_ID.test(id) && !!(await this.blobs.get(this.key(sid, `${id}.deleted`)).catch(() => null));
+  }
+
   async get(sid: string, id: string): Promise<{ meta: StoredFile; data: Buffer } | null> {
     if (!SAFE_ID.test(id)) return null;
     try {

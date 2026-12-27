@@ -1,8 +1,12 @@
 import { packConversation, placeConversation } from "./carry-conversation.js";
 import { packWork, receiveWork, sameWork, unpackWork } from "./move.js";
 import { packRepo, seedRepo } from "./repo-seed.js";
+import { askFolders, lockHere } from "./apart.js";
 import { computerAllow, computerStatus, setComputerUse } from "./computer.js";
-import { accountEmail, readLimits } from "./limits.js";
+import { screenLockedNow } from "./screen-setting.js";
+import { listPlaces, pickPlace } from "./screen-windows.js";
+import { accountEmail, forgetClaudeAsks, readLimits } from "./limits.js";
+import { claudeSettings, claudeSettingsView, pickClaudeSettings } from "./claude-settings.js";
 import { findApp, forgetLoginStatus, loginStatusQuick } from "./adapters.js";
 import { isUnknown, orElse, probeTool } from "./tool-probe.js";
 import { openCodeVersion } from "./tool-version.js";
@@ -18,13 +22,13 @@ import { appStarted, clearBrowserCaches, clearCaches, diskSpace, dropShots, empt
 import { randomUUID } from "node:crypto";
 import { worktreeRoot } from "./git.js";
 import { dirsInCopies, originalOf, originalsOf } from "./dir-copies.js";
-import { addWorktree, branchHere, dropBranch, dropSpares, dropWorktree, markMadeHere, fetchBranch, laneUsed, parkedLane, primeSpares, relinkDeps, repoInfo, ghWho, repoGet, repoItems, repoWatch, restoreLane, startRepo, worktreeState } from "./git.js";
+import { addWorktree, branchHere, dropBranch, dropSpares, dropWorktree, markMadeHere, fetchBranch, laneUsed, parkedLane, primeSpares, relinkDeps, repoInfo, ghWho, issueOpen, repoGet, repoItems, repoWatch, restoreLane, startRepo, worktreeState } from "./git.js";
 import { awayFrom, dirStart, isCopy, mainCheckout, needsCopy, planStart, readBegin, type StartPlan } from "./start-plan.js";
 import { listCliSessions } from "./imports.js";
 import { installFromRegistry, registryRows } from "./acp-registry.js";
 import { acpSignInState, callbackFromElsewhere, cancelAcpSignIn, forgetProof, settleSignIn, startAcpSignIn } from "./acp-signin.js";
-import { grouped, listModels, openConversation } from "./model-lists.js";
-import { holdAwake, knownModels, knownModelsAt, rememberModels, Runner, stayAttached, toolBusy, type FirstTurn, type RunnerOptions } from "./runner.js";
+import { grouped, listModels, openConversation, type ListedModel } from "./model-lists.js";
+import { holdAwake, knownEfforts, knownModels, knownModelsAt, rememberModels, Runner, stayAttached, toolBusy, type FirstTurn, type RunnerOptions } from "./runner.js";
 import { autoUpdates, checkUpdates, setAutoUpdates, updateTool } from "./tool-updates.js";
 import { builtInKeys } from "./builtin-apps.js";
 import { addConnection, claudeCodeServers, fillDraft, nameFrom, parseConnection, readStore, removeConnection, retestConnection, setClaudeCodeShared, startSignin, updateConnection, viewOf, type Draft } from "./connections.js";
@@ -53,7 +57,7 @@ import { approvedSetups, listWorkspaces, makeWorkspace, patchWorkspace, proposeF
 import type { WorkspaceInfo } from "../workspace-model.js";
 import { gitStatus, hasWinget, installCommand } from "./git-setup.js";
 import { cancelLogin, finishLogin, loginProgress, openInTerminal, pendingLogins, shellLine, startLogin } from "./terminal.js";
-import { accountDir, accountEnv, addAccount, afterRemoving, DEFAULT_ACCOUNT, getAccount, hasAccounts, isOut, listAccounts, preferredAccount, removeAccount, renameAccount, sameLoginAs, setPreferredAccount, type AccountTool } from "./accounts.js";
+import { accountDir, accountEnv, addAccount, afterRemoving, DEFAULT_ACCOUNT, getAccount, hasAccounts, isOut, listAccounts, markBack, preferredAccount, removeAccount, renameAccount, sameLoginAs, setPreferredAccount, type AccountTool } from "./accounts.js";
 import { browse, cloneRepo, defaultCloneRoot, describe, findByName, parseRepo, ghBin, githubRepos, issues, projectsCached, pullRequests, recentReposCached, teamPullRequests } from "./workspace.js";
 import { githubCancel, githubConnect, githubDisconnect, githubStatus } from "./github.js";
 import { gitlabConnect, gitlabDisconnect, gitlabHosts, gitlabStatus } from "./gitlab-auth.js";
@@ -266,6 +270,9 @@ export const HOST_METHODS = [
   "accounts.rename",
   "accounts.remove",
   "accounts.prefer",
+  // The settings file picked for Claude Code (claude-settings.ts): where it is and which provider it names, never what is in it.
+  "claude.settings",
+  "claude.settings.set",
   // The coding tools kept up to date (tool-updates.ts): which are behind, one updated now, and updating by itself on or off.
   "tools.updates",
   "tools.update",
@@ -541,6 +548,21 @@ async function accountRows(tool: AccountTool, bin: string, always = false): Prom
 
 /** When each tool's kept model list was last looked at again (see `models`): at most once in ten minutes. */
 const lookedAgain = new Map<string, number>();
+/**
+ * A tool's kept list looked at again once it is ten minutes old, in the background, the names it had kept where the ids are the same.
+ * A list kept from before effort levels were, by model, is looked at once at any age and waited for a moment, so the picker has them.
+ */
+async function lookAgain(tool: EngineTool, known: { id: string; label: string }[], look: () => Promise<ListedModel[]>): Promise<void> {
+  const levels = !lookedAgain.has(tool) && !Object.keys((await knownEfforts(tool)).models).length;
+  if (!levels && Date.now() - Math.max(await knownModelsAt(tool), lookedAgain.get(tool) ?? 0) <= 600_000) return;
+  lookedAgain.set(tool, Date.now());
+  const going = look().then((fresh) => {
+    if (!fresh.length) return;
+    const had = new Map(known.map((m) => [m.id, m.label]));
+    rememberModels(tool, fresh.map((m) => ({ ...m, label: had.get(m.id) ?? m.label })));
+  }, () => {});
+  if (levels) await Promise.race([going, new Promise<void>((r) => setTimeout(r, 3_000).unref?.())]);
+}
 
 /**
  * The one thread made ready while its first message is typed (Runner.ready), and what was picked for it. In memory only: sent, its
@@ -578,6 +600,10 @@ function takeReady(o: RunnerOptions): Runner | null {
 const quietStarts = new Map<string, Promise<unknown>>();
 
 export async function callHost(method: string, params: Record<string, unknown> = {}, ctx: HostContext): Promise<unknown> {
+  // The crew in a dry run (tests) starts none of the person's own tools, nor asks one anything: a crew mate's day rolling over in the
+  // tests' own days put its question to the real Codex signed in here (2026-12-25).
+  // A test's own stand-in, named by hand (FRIDAY_CLAUDE_BIN), is asked.
+  if (method === "ask" && process.env.FRIDAY_TEAMMATES_DRY === "1" && !process.env[`FRIDAY_${str(params.tool, 40).toUpperCase()}_BIN`]) throw new Error("No tool is asked in a dry run.");
   // Two windows bringing the same lane back at once both found nothing attached (the runner is only listed once its start is
   // done) and both started one, the second stopping the first mid-turn (stability audit, 2026-11-30). The second now waits.
   if (method === "start" && params.ifOffline === true && str(params.lane, 40)) {
@@ -668,10 +694,19 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
     case "computerUse":
       return computerStatus();
     case "computerUse.set":
-      await setComputerUse(params.on === true, typeof params.full === "boolean" ? params.full : undefined);
+      await setComputerUse(params.on === true, typeof params.full === "boolean" ? params.full : undefined, typeof params.locked === "boolean" ? params.locked && (await lockHere()) : undefined);
+      // macOS asks for the folders now, while the person is here to answer.
+      if (params.locked === true && screenLockedNow()) void askFolders();
       return computerStatus();
     case "computerUse.allow":
       return computerAllow();
+    // The card that asks (runner.ts computerAsk): the apps and windows its yes can be held to, and the one picked for a lane.
+    case "computerUse.places":
+      // Only by the computer the lane runs on: another's windows would be no limit there.
+      return ctx.runners.has(`${str(params.sid, 80)}|${str(params.lane, 80)}`) ? listPlaces() : { can: false, places: [] };
+    case "computerUse.place":
+      if (!ctx.runners.has(`${str(params.sid, 80)}|${str(params.lane, 80)}`) || !pickPlace(`${str(params.sid, 80)}|${str(params.lane, 80)}`, str(params.id, 80) || null)) throw new Error("That window isn't open any more. Pick another.");
+      return { ok: true };
     // Kept awake between turns for `ms` (the server renewing it while its person is away, or a room of theirs runs on its own):
     // said on the busy line the desktop app keeps the computer awake by.
     case "awake": {
@@ -738,6 +773,8 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
     case "issues":
       return issues();
     case "today.find":
+      // One project's own finds, for the Factory; Today asks across the recent ones.
+      if (typeof params.folder === "string" && params.folder.trim()) return (await import("./found-work.js")).findIn(at(params.folder), params.fresh === true);
       return (await import("./found-work.js")).findWork({ skip: Array.isArray(params.skip) ? params.skip.filter((x: unknown): x is string => typeof x === "string").slice(0, 200) : [], fresh: params.fresh === true });
     case "prs.team":
       return teamPullRequests((Array.isArray(params.repos) ? params.repos : String(params.repos ?? "").split(",")).map((r) => str(r, 140)).filter(Boolean), str(params.owner, 40));
@@ -821,7 +858,10 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
     }
     // An automation watching a GitHub repository (automations.ts): one look, read-only, through this computer's gh.
     case "gh.watch":
-      return repoWatch(str(params.repo, 201), str(params.event, 10));
+      return repoWatch(str(params.repo, 201), str(params.event, 10), params.factory && typeof params.factory === "object" ? { label: str((params.factory as { label?: unknown }).label, 200) } : undefined);
+    // Whether an issue the Factory took is still open (factory-sources.ts lookAgain).
+    case "gh.issue":
+      return issueOpen(str(params.repo, 201), Number(params.number));
     // A crew mate's GitHub wake, asked every minute for nothing while nothing changed (repoGet: a conditional read).
     case "gh.get":
       return repoGet(str(params.route, 300), str(params.etag, 200));
@@ -1192,7 +1232,9 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
       const account = await accountParam(tool, params.account);
       const r = await runCli(bin, ADAPTERS[tool].logout, 20_000, accountEnv(tool, account));
       const still = await loginStatus(tool, bin, account);
-      if (still === true) throw new Error(`${ENGINE_NAMES[tool]} is still signed in${r.out ? `: ${r.out.slice(0, 200)}` : "."}`);
+      // A settings file that signs Claude Code in still does.
+      const byFile = tool === "claude" && !!(await claudeSettings(account).catch(() => null))?.signsIn;
+      if (still === true && !byFile) throw new Error(`${ENGINE_NAMES[tool]} is still signed in${r.out ? `: ${r.out.slice(0, 200)}` : "."}`);
       return { ok: true, output: r.out.slice(0, 400) };
     }
     // Claude Code's and Codex's accounts on this computer, each signed in or not (accounts.ts).
@@ -1234,6 +1276,18 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
       if (!hasAccounts(tool)) throw new Error("Unknown account.");
       await setPreferredAccount(tool, str(params.id, 40) || DEFAULT_ACCOUNT);
       return { ok: true };
+    }
+    case "claude.settings":
+      return claudeSettingsView();
+    case "claude.settings.set": {
+      // One that can't be used is an answer, not a failure: what is wrong with it, and what was picked before stays.
+      const refused = await pickClaudeSettings(str(params.file, 1000)).then(() => "", (e: Error) => e.message);
+      if (refused) return { ...(await claudeSettingsView()), refused };
+      // Out of usage was said of the sign-in it ran on before.
+      await markBack("claude", DEFAULT_ACCOUNT).catch(() => {});
+      forgetLoginStatus();
+      forgetClaudeAsks();
+      return claudeSettingsView();
     }
     // Gone from this computer: signed out first, so Claude Code's keychain item goes with it, then its folder.
     case "accounts.remove": {
@@ -1997,19 +2051,12 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
         };
         const known = await knownModels("antigravity");
         if (known.length) {
-          if (Date.now() - Math.max(await knownModelsAt("antigravity"), lookedAgain.get(tool) ?? 0) > 600_000) {
-            lookedAgain.set(tool, Date.now());
-            void agyModels().then((fresh) => {
-              if (!fresh.length) return;
-              const had = new Map(known.map((m) => [m.id, m.label]));
-              rememberModels("antigravity", fresh.map(({ id, label }) => ({ id, label: had.get(id) ?? label })));
-            });
-          }
-          return { models: known };
+          await lookAgain("antigravity", known, agyModels);
+          return { models: known, efforts: (await knownEfforts("antigravity")).models };
         }
         const listed = await agyModels();
         if (listed.length) rememberModels("antigravity", listed);
-        return { models: listed };
+        return { models: listed, efforts: (await knownEfforts("antigravity")).models };
       }
       if (tool !== "cursor") {
         if (!(ENGINE_TOOLS as string[]).includes(tool) || !ADAPTERS[tool as EngineTool].interactive || ADAPTERS[tool as EngineTool].dialect) return { models: [] };
@@ -2019,19 +2066,12 @@ async function callHostNow(method: string, params: Record<string, unknown> = {},
         if (known.length) {
           // Kept, and looked at again once it is ten minutes old (as Orca does), so a model the account gained or lost shows
           // without waiting for a conversation: in the background, the names it had kept where the ids are the same.
-          if (Date.now() - Math.max(await knownModelsAt(tool as EngineTool), lookedAgain.get(tool) ?? 0) > 600_000) {
-            lookedAgain.set(tool, Date.now());
-            void listModels(tool as EngineTool).then((fresh) => {
-              if (!fresh.length) return;
-              const had = new Map(known.map((m) => [m.id, m.label]));
-              rememberModels(tool as EngineTool, fresh.map(({ id, label }) => ({ id, label: had.get(id) ?? label })));
-            });
-          }
-          return { models: grouped(known) };
+          await lookAgain(tool as EngineTool, known, () => listModels(tool as EngineTool));
+          return { models: grouped(known), efforts: (await knownEfforts(tool as EngineTool)).models };
         }
         const listed = await listModels(tool as EngineTool);
-        if (listed.length) rememberModels(tool as EngineTool, listed.map(({ id, label }) => ({ id, label })));
-        return { models: listed };
+        if (listed.length) rememberModels(tool as EngineTool, listed);
+        return { models: listed, efforts: (await knownEfforts(tool as EngineTool)).models };
       }
       const bin = await findBin("cursor");
       if (!bin) return { models: [] };

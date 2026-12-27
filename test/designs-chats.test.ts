@@ -18,6 +18,7 @@ const shelf = (kept = new Map<string, Buffer>()): Blobs & { kept: Map<string, Bu
   kept,
   put: async (k, b) => void kept.set(k, b),
   get: async (k) => kept.get(k) ?? null,
+  remove: async (k) => void kept.delete(k),
   removeAll: async (p) => [...kept.keys()].forEach((k) => (k === p || k.startsWith(`${p}/`)) && kept.delete(k)),
 });
 const frame = (id: string, color = "red"): DesignFrame => ({ id, name: id, x: 0, y: 0, w: 320, h: null, root: { id: `n${id}`, tag: "div", attrs: {}, style: { color }, children: [] } });

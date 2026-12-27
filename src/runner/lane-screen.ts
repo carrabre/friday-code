@@ -1,3 +1,4 @@
+import { apart } from "./apart.js";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -181,7 +182,8 @@ export class LaneScreen {
       // Another page's, meanwhile.
       if (!this.pty && !this.shutting) {
         try {
-          this.run(spawn(this.start.file, this.start.args, { name: "xterm-256color", cols, rows, cwd: this.start.cwd, env: { ...this.start.env, TERM: "xterm-256color", COLORTERM: "truecolor" }, useConpty: true }));
+          const how = apart(this.start.file, this.start.args);
+          this.run(spawn(how.command, how.args, { name: "xterm-256color", cols, rows, cwd: this.start.cwd, env: { ...this.start.env, TERM: "xterm-256color", COLORTERM: "truecolor" }, useConpty: true }));
         } catch (e) {
           void this.close();
           return { error: (e as Error).message };

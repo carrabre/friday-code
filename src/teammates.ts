@@ -1,6 +1,7 @@
 import { rulesNote, type Lock } from "./crew-access.js";
 import type { SelfRun } from "./team-selfrun.js";
 import type { MateApps } from "./mate-apps.js";
+import type { AtLimit, LimitWhy } from "./crew-limits.js";
 import type { Hold, MateBudget } from "./team-budget.js";
 import type { Proof } from "./team-proof.js";
 import { existsSync } from "node:fs";
@@ -15,7 +16,7 @@ import { isOwnModel, ownModelParts } from "./own-model-id.js";
 import { cleanCheckIn, MAX_CHECKINS, type CheckIn } from "./teammate-checkins.js";
 import { goalsNote, type Goal } from "./teammate-goals.js";
 import { overnightNote, type OvernightKind, type OvernightRule } from "./overnight.js";
-import { EFFORT_LEVELS, ENGINE_MODEL_INFO, ENGINE_NAMES, ENGINE_TOOLS, isEngineEffort, type EngineEffort, type EngineMode, type EngineTool } from "./types.js";
+import { EFFORT_LEVELS, ENGINE_MODEL_INFO, ENGINE_NAMES, ENGINE_TOOLS, ACP_EFFORT_TOOLS, effortsFor, modelFits, takesEffort, type EngineEffort, type EngineInfo, type EngineMode, type EngineTool } from "./types.js";
 import { cleanProject, isFolderPath, type RoomProject } from "./room-project.js";
 import type { KnowledgeSource } from "./mate-knowledge.js";
 import { memoryRead } from "./mate-memory.js";
@@ -70,15 +71,25 @@ export interface Teammate {
    * takes the place of `backup`.
    */
   backups?: (EngineTool | Fallback)[];
-  /** Out of usage: "ask" holds the switch until the person says (Arun, 2026-11-15: "ask before switching to another model/tool"); absent switches on its own. */
-  onLimit?: "ask";
-  /** A switch waiting on the person: where it ran out, what it would go to, and when its own tool said it is back. */
-  switchAsk?: { to: EngineTool; from: EngineTool; sid: string; lane: string; endSeq: number; resetsAt: number | null; at: number };
+  /**
+   * Its tool out of usage, or at the percent it stops at: "move" to its fallback, "ask" the person first (Arun, 2026-11-15: "ask
+   * before switching to another model/tool"), or "wait" for the reset. Absent: crew-limits.ts atLimit.
+   */
+  onLimit?: AtLimit;
+  /**
+   * A switch waiting on the person: where it ran out, what it would go to, and when its own tool said it is back. `more`: its other
+   * places that stopped meanwhile, which the one answer is for too. `why` absent: out of usage.
+   */
+  switchAsk?: { to: EngineTool; from: EngineTool; sid: string; lane: string; endSeq: number; resetsAt: number | null; at: number; why?: LimitWhy; used?: number; more?: { sid: string; lane: string; endSeq: number }[] };
+  /** The person said wait: not asked again about its own work until then. */
+  waitUntil?: number;
+  /** This tool of its was seen signed out: signed in again, what stopped for that is tried once more (crew-switch.ts). */
+  outSeen?: EngineTool;
   /**
    * On its backup now: the tool it ran out on, when that lifts (null when it didn't say) and when it switched. `signedOut`: the same
    * tool on another of the person's accounts, its own account's sign-in gone (crew-accounts.ts); back once that is signed in again.
    */
-  switched?: { from: EngineTool; fromModel?: string; fromAccount?: string; fromEffort?: EngineEffort; until: number | null; at: number; signedOut?: true };
+  switched?: { from: EngineTool; fromModel?: string; fromAccount?: string; fromEffort?: EngineEffort; until: number | null; at: number; signedOut?: true; /** That account was seen signed out since. */ outSeen?: true; /** Moved at this percent of its plan, where the person has it stop. */ used?: number };
   /** What it does by itself on a schedule (CheckIn): a stand-up, a sweep of new issues, a weekly write-up. */
   checkins?: CheckIn[];
   /** How hard its tool thinks, for a tool that takes a level (EFFORT_LEVELS); absent is the tool's own (Auto). */
@@ -151,8 +162,12 @@ export interface Teammate {
   factsAsk?: FactsAsk;
   /** When it speaks up on its own (mate-initiative.ts; spec 28, behaviour 1): absent reads as "needs", today's quiet. */
   initiative?: Initiative;
+  /** Hired from one sentence, its job: its first turn is led by what to do with it (mate-first.ts). */
+  hired?: true;
   /** Also tell the phone when this mate finishes something (the batched done push, local/phone-push.ts DoneBatch); off unless the person turns it on. */
   phoneDone?: boolean;
+  /** Its finished answers read aloud on its page, in the computer's own voice (client/read-aloud.ts); off unless the person turns it on. */
+  readAloud?: boolean;
   /** Library items the person pinned (mate-library.ts), by item id. */
   pinned?: string[];
   created: number;
@@ -323,17 +338,19 @@ export { checkInDue, checkInText, cleanCheckIn, describeCheckIn, keepRunState, M
  * backup's routing model when it has one, its effort if the backup takes that level, no account (the one picked is its own
  * tool's, never lent to another), and what it ran on before to go back to. Null when there is nothing to switch to.
  */
-export function onBackup<T extends Teammate>(t: T, resetsAt: number | null, now = Date.now(), pick?: EngineTool): (T & { tool: EngineTool }) | null {
+export function onBackup<T extends Teammate>(t: T, resetsAt: number | null, now = Date.now(), pick?: EngineTool | Fallback): (T & { tool: EngineTool }) | null {
   if (t.tool === "friday") return null;
-  const to = pick ?? backupOf(t);
+  const to = (typeof pick === "string" ? pick : pick?.tool) ?? backupOf(t);
   if (to === t.tool) return null;
   const routes = ENGINE_MODEL_INFO[to].some((m) => m.id === "auto");
   // The model and effort set for that fallback, else its routing model and the effort it had, where that tool takes it.
-  const f = fallbackFor(t, to);
-  const model = f?.model ?? (routes ? "auto" : undefined);
+  // A model that tool no longer has (its list moved on since it was picked) is no choice: the turn would only fail on it.
+  const f = typeof pick === "object" && (pick.model || pick.effort) ? pick : fallbackFor(t, to);
+  const has = modelFits(to, f?.model) ? f!.model : undefined;
+  const model = has ?? (routes ? "auto" : undefined);
   const effort = f?.effort ?? (t.effort && (EFFORT_LEVELS[to] ?? []).includes(t.effort) ? t.effort : undefined);
   // Already on a fallback that ran out too: on to the next, still going back to its own tool when that is back.
-  if (t.switched) return { ...t, tool: to, model, effort, account: undefined, switchAsk: undefined };
+  if (t.switched) return { ...t, tool: to, model, effort, account: undefined, switchAsk: undefined, waitUntil: undefined };
   return {
     ...t,
     tool: to,
@@ -341,8 +358,18 @@ export function onBackup<T extends Teammate>(t: T, resetsAt: number | null, now 
     effort,
     account: undefined,
     switchAsk: undefined,
+    waitUntil: undefined,
     switched: { from: t.tool, ...(t.model ? { fromModel: t.model } : {}), ...(t.account ? { fromAccount: t.account } : {}), ...(t.effort ? { fromEffort: t.effort } : {}), until: resetsAt, at: now },
   };
+}
+
+/**
+ * The effort an edited teammate keeps. A tool that says its levels model by model (ACP_EFFORT_TOOLS) keeps one carried onto another
+ * model only when that model is known to have it, by its lane's `engine`; else it is on Auto. One the edit names is as it was picked.
+ */
+export function carriedEffort(was: Pick<Teammate, "tool" | "model">, now: Pick<Teammate, "tool" | "model" | "effort">, body: Record<string, unknown>, engine?: EngineInfo): EngineEffort | undefined {
+  if (!now.effort || now.tool === "friday" || !ACP_EFFORT_TOOLS.has(now.tool) || "effort" in body || (now.tool === was.tool && (now.model ?? "") === (was.model ?? ""))) return now.effort;
+  return engine?.tool === now.tool && effortsFor(engine, now.model ?? "")?.includes(now.effort) ? now.effort : undefined;
 }
 
 /** When a switched teammate goes back to its own tool: when its limit lifts, or five hours on when it never said. */
@@ -352,8 +379,8 @@ export const backAt = (sw: NonNullable<Teammate["switched"]>) => sw.until ?? sw.
 export const offBackup = <T extends Teammate>(t: T): T => (t.switched ? { ...t, tool: t.switched.from, model: t.switched.fromModel, account: t.switched.fromAccount, effort: t.switched.fromEffort, switched: undefined } : t);
 
 /** What a teammate on its backup is told as it carries on: where it was, as the turn that ran out (handoff.ts handoffBrief). */
-export const backupText = (from: EngineTool, to: EngineTool, brief: string, why: "limit" | "signedOut" = "limit") =>
-  `[Friday] ${ENGINE_NAMES[from]} ${why === "signedOut" ? "isn't signed in on this computer any more" : "ran out of usage partway through your work"}, so you are on ${ENGINE_NAMES[to]} now. Carry on where you left off and finish it. ${CUT_OFF_CHECK}${brief ? `\n\n${brief}` : ""}`;
+export const backupText = (from: EngineTool, to: EngineTool, brief: string, why: LimitWhy = "limit") =>
+  `[Friday] ${ENGINE_NAMES[from]} ${why === "mark" ? "is at the point in its plan where the person has you stop using it" : why === "signedOut" ? "isn't signed in on this computer any more" : "ran out of usage partway through your work"}, so you are on ${ENGINE_NAMES[to]} now. Carry on where you left off and finish it. ${CUT_OFF_CHECK}${brief ? `\n\n${brief}` : ""}`;
 
 /** A teammate's memory, in its own folder: read into its note with every turn, editable by the person. */
 export const MEMORY_FILE = "MEMORY.md";
@@ -441,7 +468,7 @@ export function cleanTeammate(body: Record<string, unknown>, tools: readonly str
       ? { checkins: body.checkins.slice(0, MAX_CHECKINS).flatMap((c, i) => cleanCheckIn(c, `c${Date.now().toString(36)}${i}`) ?? []) }
       : {}),
     ...(!own && typeof body.backup === "string" && tools.includes(body.backup) && body.backup !== tool ? { backup: body.backup as EngineTool } : {}),
-    ...(!own && isEngineEffort(body.effort) && (EFFORT_LEVELS[tool] ?? []).includes(body.effort) ? { effort: body.effort } : {}),
+    ...(!own && takesEffort(tool as EngineTool, body.effort) ? { effort: body.effort } : {}),
     ...(body.mode === "plan" || body.mode === "edits" || body.mode === "full" ? { mode: body.mode } : {}),
     ...(folder ? { folder: folder.replace(/^~(?=$|\/)/, homedir()) } : {}),
     ...(projects ? { projects } : {}),

@@ -25,6 +25,7 @@ import type { ReviewFinding } from "../types.js";
 import { defaultBranch, gh, githubSlug, inWorktreeLine, publish } from "./git.js";
 import { git } from "./git-exec.js";
 import { engHome, logOut, readPrefs } from "./eng-log.js";
+import { spawnApart } from "./apart.js";
 
 const str = (v: unknown, n = 400) => (typeof v === "string" ? v.slice(0, n) : "");
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
@@ -92,7 +93,7 @@ function runCommand(cwd: string, command: string, ms: number): Promise<{ ok: boo
   return new Promise((resolve) => {
     let out = "";
     const win = process.platform === "win32";
-    const child = spawn(win ? "cmd.exe" : "/bin/sh", win ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, env: { ...process.env, CI: "1", FORCE_COLOR: "0" }, detached: !win, windowsHide: true });
+    const child = spawnApart(win ? "cmd.exe" : "/bin/sh", win ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, env: { ...process.env, CI: "1", FORCE_COLOR: "0" }, stdio: ["ignore", "pipe", "pipe"], detached: !win, windowsHide: true });
     const keep = (b: Buffer) => {
       out = (out + b.toString()).slice(-6000);
     };

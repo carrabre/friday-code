@@ -133,8 +133,16 @@ export const sleepPush = (platform: NodeJS.Platform | string) => ({ title: "Crew
  * Keeping the computer awake for the crew (spec 24): while plugged in, with the setting on, while a turn runs or something is due
  * within the hour. On battery it is left to sleep as it would (Away still asks for it, desktop.ts syncAwake).
  */
-export function wantsPluggedAwake(o: { setting: boolean; onBattery: boolean; crew: CrewNow | null; now?: number }): boolean {
-  return o.setting && !o.onBattery && crewBusySoon(o.crew, o.now);
+export function wantsPluggedAwake(o: { setting: boolean; /** Awake the whole time it is plugged in, not only with work due ("Keep working when this Mac sleeps"). */ stay?: boolean; onBattery: boolean; crew: CrewNow | null; now?: number }): boolean {
+  if (o.onBattery) return false;
+  if (o.stay && o.crew && !o.crew.elsewhere && !o.crew.paused && o.crew.mates > 0) return true;
+  return o.setting && crewBusySoon(o.crew, o.now);
+}
+
+/** What staying awake while plugged in does and doesn't do on this system, said before it is turned on. */
+export function stayWords(platform: NodeJS.Platform | string): string {
+  if (platform === "darwin") return "Works while it's plugged in. On battery with the lid closed it still sleeps, and plugged in with the lid closed it needs a display connected.";
+  return "Works while it's plugged in. On battery with the lid closed it still sleeps, and closing the lid while plugged in can put it to sleep too.";
 }
 
 /** A clock time as the person reads it: "3:10" today, "Tue 3:10" this week, else the date. */
@@ -148,10 +156,12 @@ export function clockWords(at: number, now = Date.now()): string {
 }
 
 /** Where the crew lives, as the Crew page's header says it. */
-export function homeWords(h: { where: "here" | "moving" | "host" | "back" | "gone"; label?: string; link?: "up" | "connecting" | "down"; offlineSince?: number | null; platform?: string; to?: string }, now = Date.now()): string {
+export function homeWords(h: { where: "here" | "taking" | "moving" | "host" | "back" | "gone"; label?: string; link?: "up" | "connecting" | "down"; offlineSince?: number | null; /** Stopped there and not started here: a bring-back that didn't finish. */ stalled?: boolean; platform?: string; to?: string }, now = Date.now()): string {
   if (h.where === "here") return `On this ${machineWord(h.platform ?? "")}`;
   if (h.where === "gone") return h.to ? `Moved back to ${h.to}` : "Moved to another computer";
+  if (h.where === "taking") return `Moving here from ${h.label || "your other computer"}`;
   const at = h.label || "your other computer";
+  if (h.where === "host" && h.stalled) return `Stopped on ${at}`;
   if (h.where === "moving") return `Moving to ${at}…`;
   if (h.where === "back") return `Coming back from ${at}…`;
   if (h.link === "up") return `On ${at} · online`;

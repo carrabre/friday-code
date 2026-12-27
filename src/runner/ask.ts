@@ -6,6 +6,7 @@ import { ADAPTERS, childEnv, claudePictures, codexExec, findBin, launcher, refus
 import { callDoing, doingWords, thoughtLine } from "../step-words.js";
 import { scratch } from "./ask-folder.js";
 import { accountEnv } from "./accounts.js";
+import { claudeSettings } from "./claude-settings.js";
 import { withoutFriday } from "./friday-cli.js";
 import { spawnCli, stillRunning } from "./spawn-cli.js";
 import { kiloStart } from "./kilo-mode.js";
@@ -139,6 +140,7 @@ async function askOnce(input: AskInput, files: string[], onText: ((chunk: string
   const bin = await findBin(input.tool);
   if (!bin) throw new Error(`${ENGINE_NAMES[input.tool]} isn't installed on this machine.`);
   const launch = await launcher(bin);
+  const own = input.tool === "claude" ? await claudeSettings(input.account) : null;
   const cwd = input.cwd ?? scratch();
   if (!input.cwd) await mkdir(cwd, { recursive: true });
 
@@ -146,7 +148,7 @@ async function askOnce(input: AskInput, files: string[], onText: ((chunk: string
   // In a project's folder the pictures are outside it, so a tool that opens them itself is let read theirs too.
   const dirs = [...(input.dirs ?? []), ...(input.cwd && named ? [path.dirname(files[0]!)] : [])].filter(Boolean);
   const system = dirs.length && !adapter.dirs ? `${input.system}\n\nYou may read these folders too (read only): ${dirs.join(", ")}` : input.system;
-  const spec = { prompt, resumeId: null, mode: "plan" as const, system, ephemeral: true, ...(input.lean && !input.cwd && !dirs.length ? { lean: true } : {}), ...(dirs.length ? { dirs } : {}), ...(skip.length ? { skip } : {}), ...(input.model ? { model: input.model } : {}), ...(files.length ? { files } : {}), ...(input.tool === "opencode" ? { openCode: openCodeStart(await openCodeVersion(bin), input.cwd, childEnv()) } : input.tool === "kilo" ? { openCode: kiloStart(input.cwd, childEnv()) } : {}) };
+  const spec = { prompt, resumeId: null, mode: "plan" as const, system, ephemeral: true, ...(own ? { ownSettings: { file: own.file } } : {}), ...(input.lean && !input.cwd && !dirs.length ? { lean: true } : {}), ...(dirs.length ? { dirs } : {}), ...(skip.length ? { skip } : {}), ...(input.model ? { model: input.model } : {}), ...(files.length ? { files } : {}), ...(input.tool === "opencode" ? { openCode: openCodeStart(await openCodeVersion(bin), input.cwd, childEnv()) } : input.tool === "kilo" ? { openCode: kiloStart(input.cwd, childEnv()) } : {}) };
   // Claude Code takes a picture only in a message of its own form (spawn-cli.ts userLine), never beside words on plain stdin.
   const seen = input.tool === "claude" && files.length ? claudePictures(spec) : [];
   const args = [...adapter.args(spec), ...(seen.length ? ["--input-format", "stream-json"] : [])];

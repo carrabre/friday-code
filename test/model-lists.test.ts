@@ -39,6 +39,16 @@ test("`kilo models` is read line by line, free models first under their own head
   assert.ok(!isFree({ id: "kilo/~openai/gpt-luna-latest", label: "GPT Luna" }));
 });
 
+test("`models --verbose` says each model's effort levels too, known before a conversation", () => {
+  // As Kilo 7.11.2 and OpenCode 1.19 print it: the id, then its details as indented JSON.
+  const details = (o: object) => JSON.stringify({ name: "x/y", options: { description: "a/b\nc/d" }, ...o }, null, 2);
+  const out = ["banner", "kilo/a/deep", details({ variants: { none: {}, low: { reasoning: { effort: "low" } }, high: {}, xhigh: {} } }), "kilo/a/plain", details({ variants: {} }), "kilo/a/switch", details({ variants: { thinking: {}, instant: {} } }), "not a model", details({ variants: { low: {} } }), "kilo/a/older", details({})].join("\r\n").replace(/(?<!\r)\n/g, "\r\n");
+  assert.deepEqual(
+    parseProviderModels(out).map((m) => [m.id, m.efforts]),
+    [["kilo/a/deep", ["low", "high", "xhigh"]], ["kilo/a/plain", []], ["kilo/a/switch", []], ["kilo/a/older", undefined]],
+  );
+});
+
 /** A stand-in ACP tool: answers initialize and session/new as `how` says, and writes what it was sent beside itself. */
 async function standIn(how: "options" | "older" | "asks" | "silent" | "refuses"): Promise<{ bin: string; dir: string }> {
   const dir = await mkdtemp(path.join(tmpdir(), "friday-model-look-test-"));

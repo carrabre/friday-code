@@ -52,7 +52,7 @@ export const showFile = (t: PictureTarget) => work().then((m) => m.showFile(t));
  * Every action, in the order a menu lists them, each saying what came of it through `note` ("Copied", or what went wrong).
  * `open` is the picture large, for the thumbnail's menu; the Lightbox already is.
  */
-export function pictureMenu(t: PictureTarget, note: (text: string) => void, open?: () => void): MenuItem[] {
+export function pictureMenu(t: PictureTarget, note: (text: string) => void, open?: () => void, del?: MenuItem): MenuItem[] {
   const run = (work: () => Promise<void>, done?: string) => () =>
     void work().then(
       () => done && note(done),
@@ -65,5 +65,6 @@ export function pictureMenu(t: PictureTarget, note: (text: string) => void, open
     canOpenFile(t) && { label: "Open in default app", icon: "external", onSelect: run(() => openFile(t)) },
     canShowFile(t) && { label: showInLabel(), icon: "folderOpen", onSelect: run(() => showFile(t)) },
     !!t.path && { label: "Copy path", icon: "link", onSelect: run(() => copyText(t.path!), "Path copied") },
+    del,
   ];
 }

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { ENGINE_NAMES, type EngineTool } from "../types.js";
+import { effortLevelsNow } from "./EngineModelPill.js";
 import { EngineMark, FridayMark } from "./BrandMarks.js";
 import { elapsed, useNow } from "./presence.js";
 import { api } from "./api.js";
@@ -31,6 +32,7 @@ import { describeCheckIn } from "../teammate-checkins.js";
 import { SkillsPanel, usable, useSkills } from "./CrewSkills.js";
 import { askRemove } from "./mate-menu.js";
 import { DecisionsPage } from "./DecisionsPage.js";
+import { AtLimitChoice } from "./MateLimits.js";
 import { MateOvernight } from "./MateOvernight.js";
 import { MateRules } from "./MateRules.js";
 // When it speaks up (MateSpeaks.tsx), loaded when its page opens: the session screen's bundle has a budget (test/client-bundle.test.ts).
@@ -520,14 +522,8 @@ function MateFallbacks({ identity, lane }: { identity: Identity; lane: string })
   const more = ENGINE_TOOLS.filter((x) => x !== own && !chain.some((f) => f.tool === x) && (!installed || installed(x)));
   return (
     <div className="mfb">
-      <p className="mfb-lead">When {ENGINE_NAMES[own]} runs out of usage, {m.name} carries on with its fallbacks in this order, each on the model and effort set here, and goes back to {ENGINE_NAMES[own]} when its limit lifts.</p>
-      <div className="mfb-toggle">
-        <span className="mfb-toggle-text">
-          <b>Ask me before switching</b>
-          <span>{m.onLimit === "ask" ? "It waits, and its chat asks you to switch or to wait." : "Off: it switches on its own, and its chat says so."}</span>
-        </span>
-        <Switch label="Ask me before switching" on={m.onLimit === "ask"} onChange={(on) => keep({ onLimit: on ? "ask" : "" })} />
-      </div>
+      <AtLimitChoice m={m} onChange={(onLimit) => keep({ onLimit })} />
+      <p className="mfb-lead">Its fallbacks, in order, each on the model and effort set here. One that is itself out, signed out or at the same percent is passed over.</p>
       <ol className="mfb-list" aria-label="Fallbacks, in order">
         <li className="mfb-own">
           <EngineMark tool={own} size={15} />
@@ -545,7 +541,7 @@ function MateFallbacks({ identity, lane }: { identity: Identity; lane: string })
                 effort={f.effort ?? null}
                 onEffort={(effort) => change(i, { ...f, ...(effort ? { effort } : { effort: undefined }) })}
                 onChange={(tool, model) =>
-                  tool === "friday" ? setErr("A fallback is one of your coding tools: your own models can't stand in for one.") : tool !== f.tool && chain.some((x) => x.tool === tool) ? setErr(`${ENGINE_NAMES[tool]} is a fallback already: move it instead.`) : change(i, { tool, ...(model ? { model } : {}), ...(tool === f.tool && f.effort ? { effort: f.effort } : {}) })
+                  tool === "friday" ? setErr("A fallback is one of your coding tools: your own models can't stand in for one.") : tool !== f.tool && chain.some((x) => x.tool === tool) ? setErr(`${ENGINE_NAMES[tool]} is a fallback already: move it instead.`) : change(i, { tool, ...(model ? { model } : {}), ...(tool === f.tool && f.effort && effortLevelsNow(tool, model)?.includes(f.effort) ? { effort: f.effort } : {}) })
                 }
               />
             </span>
@@ -569,47 +565,6 @@ function MateFallbacks({ identity, lane }: { identity: Identity; lane: string })
           Add a fallback
         </MenuButton>
       )}
-      {err && (
-        <p className="msd-err" role="alert">
-          {err}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/**
- * A switch that waits on you (Teammate.switchAsk), at the foot of the crew mate's chat it ran out in: switch to its fallback now, or
- * wait for its own tool, whose turn goes again when the limit lifts.
- */
-export function MateSwitchAsk({ identity, lane, sid }: { identity: Identity; lane: string; sid: string }) {
-  const m = mateOn(lane);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const ask = m?.switchAsk;
-  if (!m || !ask || ask.sid !== sid || ask.lane !== lane) return null;
-  const answer = (go: boolean) => {
-    setBusy(true);
-    setErr("");
-    void api(identity, `/api/teammates/${m.id}/switch`, { method: "POST", body: JSON.stringify({ go }), headers: { "Content-Type": "application/json" } })
-      .then(() => refreshTeam(identity))
-      .catch((e: Error) => setErr(e.message || "That didn't work. Try again."))
-      .finally(() => setBusy(false));
-  };
-  const back = ask.resetsAt ? new Date(ask.resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
-  return (
-    <div className="mt-ask" role="group" aria-label={`${m.name} ran out of usage`}>
-      <p>
-        <b>{ENGINE_NAMES[ask.from]} is out of usage{back ? ` until ${back}` : ""}.</b> Switch {m.name} to {ENGINE_NAMES[ask.to]} to carry on, or wait for {ENGINE_NAMES[ask.from]}?
-      </p>
-      <div className="mt-ask-acts">
-        <Button size="sm" disabled={busy} onClick={() => answer(true)}>
-          Switch to {ENGINE_NAMES[ask.to]}
-        </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => answer(false)}>
-          Wait
-        </Button>
-      </div>
       {err && (
         <p className="msd-err" role="alert">
           {err}

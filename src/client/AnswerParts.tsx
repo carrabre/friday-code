@@ -9,6 +9,7 @@ import { FileIcon } from "./fileIcons.js";
 import { Icon, type IconName } from "./icons.js";
 import { IS_MAC } from "./Shortcuts.js";
 import { LiveBlock, LiveImage } from "./LiveBlock.js";
+import { askDeleted, usePictureGone } from "./picture-gone.js";
 import { localPicture } from "./LiveBlock.js";
 import { Lightbox } from "./Lightbox.js";
 import { isLocal } from "./edition.js";
@@ -217,6 +218,8 @@ function MediaChip({ text, path, quiet, after }: { text: string; path: string; /
   const [tries, setTries] = useState(0);
   const [gone, setGone] = useState(false);
   const at = src && tries ? `${src}&try=${tries}` : src;
+  const deleted = usePictureGone(src ?? "");
+  const failed = () => (tries < 2 ? void window.setTimeout(() => setTries((n) => n + 1), 1500 * (tries + 1)) : quiet ? setMissing(true) : setGone(true));
   // Named in passing and not there: its name in the sentence, as any file's is.
   // The mark of punctuation the picture would have closed comes back after it (rehypePicturePaths `after`).
   if (missing)
@@ -232,14 +235,15 @@ function MediaChip({ text, path, quiet, after }: { text: string; path: string; /
       <FileChip text={text.split(/[\\/]/).pop() || text} path={path} {...(src && !missing && !gone ? { onOpen: () => setBig(true) } : {})} />
       {/* A video is a tile the size of a picture's, its first frame with a play mark, and plays large on a press, as a picture opens
           (Arun, 2026-11-19: "handle support for videos like mp4"). Named only in passing and not there, it stays a name. */}
-      {at && !gone && !missing && <span className="chat-media-view">{video ? (
+      {at && !gone && !missing && !(video && deleted) && <span className="chat-media-view">{video ? (
         <button type="button" className="chat-video" title={`Play ${text.split(/[\\/]/).pop() || text}`} onClick={() => setBig(true)}>
-          <video key={tries} src={`${at}#t=0.1`} muted preload="metadata" playsInline tabIndex={-1} aria-hidden onError={() => (tries < 2 ? void window.setTimeout(() => setTries((n) => n + 1), 1500 * (tries + 1)) : quiet ? setMissing(true) : setGone(true))} />
+          <video key={tries} src={`${at}#t=0.1`} muted preload="metadata" playsInline tabIndex={-1} aria-hidden onError={() => (quiet ? failed() : askDeleted(at, failed))} />
           <span className="chat-video-play" aria-hidden><Icon name="play" size={16} /></span>
         </button>
       ) : <LiveImage src={src!} alt={text} {...(quiet ? { "data-quiet": "", onMissing: () => setMissing(true) } : {})} />}</span>}
       {big && src && <Lightbox src={src} alt={path} onClose={() => setBig(false)} />}
-      {gone && (
+      {video && deleted && <span className="chat-media-gone">{deleted}</span>}
+      {gone && !deleted && (
         <span className="chat-media-gone">
           This video isn't on this computer, or isn't finished yet.{" "}
           <button type="button" className="link-btn" onClick={() => (setGone(false), setTries((n) => n + 1))}>

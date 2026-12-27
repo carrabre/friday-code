@@ -41,7 +41,7 @@ test("sealed for the phone's key only: it opens with that key, and a changed byt
   const key = randomBytes(32);
   const note = noteFor(approval);
   const sealed = seal(key, note);
-  assert.deepEqual(open(key, sealed), { title: "Checkout", body: "Claude Code wants to run `npm test`", sid: "s1", kind: "approval", lane: "l1", approval: "ap1" });
+  assert.deepEqual(open(key, sealed), { title: "Checkout", body: "Claude Code wants to run `npm test`", sid: "s1", kind: "approval", lane: "l1", approval: "ap1", seq: 7 });
   assert.ok(!sealed.includes("npm"), "nothing readable in it");
   assert.notEqual(seal(key, note), sealed, "a new nonce each time");
   assert.throws(() => open(randomBytes(32), sealed));

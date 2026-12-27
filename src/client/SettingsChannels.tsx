@@ -25,14 +25,14 @@ type Person = { id: string; name: string; email?: string };
 const CALLBACK = "http://localhost:47841/linear/callback";
 const NEW_APP = "https://linear.app/settings/api/applications/new";
 
-const H = { "x-friday-local": "1" };
-const open = (url: string) => (window.fridayDesktop?.openExternal ? void window.fridayDesktop.openExternal(url) : void window.open(url, "_blank", "noopener"));
+export const H = { "x-friday-local": "1" };
+export const open = (url: string) => (window.fridayDesktop?.openExternal ? void window.fridayDesktop.openExternal(url) : void window.open(url, "_blank", "noopener"));
 const pickFolder = () => (window as { fridayDesktop?: { pickFolder?: () => Promise<string | null> } }).fridayDesktop?.pickFolder?.() ?? Promise.resolve(null);
 const short = (folder: string) => folder.replace(/^\/(Users|home)\/[^/]+/, "~");
 const base = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
 
 /** A value to paste somewhere else, with a copy button. */
-function CopyValue({ label, value }: { label: string; value: string }) {
+export function CopyValue({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <SettingsRow label={label}>
@@ -61,7 +61,7 @@ function Does({ items }: { items: string[] }) {
 }
 
 /** A POST to one of the integration routes, with its busy flag and error. */
-function usePost(identity: Identity) {
+export function usePost(identity: Identity) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const post = async (path: string, body: Record<string, unknown>) => {

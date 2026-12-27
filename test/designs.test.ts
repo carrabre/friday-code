@@ -29,6 +29,7 @@ const shelf = (kept = new Map<string, Buffer>()): Blobs & { kept: Map<string, Bu
   kept,
   put: async (k, b) => void kept.set(k, b),
   get: async (k) => kept.get(k) ?? null,
+  remove: async (k) => void kept.delete(k),
   removeAll: async (p) => [...kept.keys()].forEach((k) => (k === p || k.startsWith(`${p}/`)) && kept.delete(k)),
 });
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));

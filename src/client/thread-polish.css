@@ -26,6 +26,9 @@
 .apv .apv-prompt { flex: none; font: 12px/18px var(--mono); color: var(--faint); user-select: none; }
 /* What it touches, under the command in the muted ink: no rule at its side (no side stripes), no line over the answers. */
 .apv .apv-note { font: 400 12px/18px var(--font); color: var(--text-muted); }
+.apv-place { display: flex; align-items: center; gap: 8px; min-width: 0; font: 400 12px/18px var(--font); color: var(--text-muted); }
+.apv-place .menu-pill { min-width: 0; max-width: 260px; }
+.apv-place .menu-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .apv .apv-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin: 2px 0 0; }
 .apv .apv-check { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-right: auto; font: 400 13px/20px var(--font); color: var(--text-muted); cursor: pointer; white-space: nowrap; }
 .apv .apv-check-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -79,4 +82,14 @@ html.reduce-motion .apv.apv, html.reduce-motion .limit-card { animation: none; }
 .mp .mp-acts .mp-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .mp .mp-acts .mp-btn kbd { height: 18px; min-width: 18px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: calc(var(--r-sm) - 2px); background: transparent; color: var(--faint); font: 500 10px/16px var(--font); }
 .mp .mp-acts .mp-btn.primary kbd { border-color: color-mix(in srgb, var(--on-accent) 28%, transparent); color: color-mix(in srgb, var(--on-accent) 72%, transparent); }
-@media (max-width: 520px) { .mp .mp-acts > .mp-wait { flex-basis: 100%; } }
+@media (max-width: 520px) {
+  .mp .mp-acts > .mp-wait { flex-basis: 100%; }
+  .mp .mp-acts { justify-content: stretch; }
+  .mp.mp .mp-acts .mp-btn.mp-btn { order: 0; flex: 1 1 auto; justify-content: center; }
+  .mp .mp-acts .mp-btn kbd { display: none; }
+  .mp .mp-acts .mp-btn:has(kbd) { padding: 0 10px; }
+}
+
+/* A mail or an event waiting for a yes (activity/outgoing-ask.ts): the whole of it, as words rather than a command, long ones scrolling. */
+.ask-out { max-height: 360px; margin: 0; padding: 10px 12px; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--code-bg); color: var(--ink); font: 400 13px/20px var(--font); white-space: pre-wrap; }
+.ask-out:focus-visible { outline: none; border-color: var(--border-focus); }

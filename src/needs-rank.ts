@@ -93,6 +93,8 @@ export interface Need {
   /** Its place in the queue, and why, in words: "Blocks 3 tasks in Refunds · waited 2h". */
   score: number;
   why: string;
+  /** Its agent's tool is standing still on it: it can be put off, never dismissed (outdated-asks.ts). */
+  live?: true;
   /** For the page only: an approval's command, a review's link. */
   command?: boolean;
   /** What a yes with "Always allow" ticked adds to the session's allow list (command-allow.ts alwaysOffer): only on its owner's commands. */

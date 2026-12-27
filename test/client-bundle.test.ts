@@ -341,7 +341,9 @@ for (const edition of ["hosted", "local"] as const) {
     // To 1057 on Dec 22 2026 (1055.7 local, +3.0): a coding thread's quieter chat (Arun: "keep it clean and nicer kinda like t3"): its
     // "Worked for" line and fold, the settling and the turn's "…" menu are drawn by run-block.tsx itself; the hover row they open from
     // loads beside the screen (activity/quiet-actions.tsx). It stood at 1052.7 before that, over the 1050 set here.
-    const SESSION = 1057;
+    // To 1058 on Dec 25 2026 (1057.5 local, 1056.5 hosted, +0.6): a picture deleted earlier says so (picture-gone.tsx askDeleted, with each
+    // picture's frame), and a board's report named by who did the work (team-room.ts talkFrom). It stood at 1056.9 before that.
+    const SESSION = 1058;
     assert.ok(session.kb < SESSION, `A session link downloads ${session.kb.toFixed(1)} KB brotli before it can draw, ${(session.kb - SESSION).toFixed(1)} KB over its ${SESSION} KB budget: something now loads with the session screen that could wait for the card or panel that shows it. Its biggest modules as built: ${session.biggest}.`);
   });
 }

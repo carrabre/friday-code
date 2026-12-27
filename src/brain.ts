@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Redis } from "ioredis";
 import type { LLM } from "./agent/llm.js";
+import { factoryBrief } from "./factory-words.js";
 import { hideSecrets } from "./secrets.js";
 import { MAIN_LANE, type SessionEvent } from "./types.js";
 import { ruleWords, type RuleCheck, type RuleHow } from "./rules.js";
@@ -97,6 +98,10 @@ export interface Brief {
 }
 
 const MAX_PER_REPO = 200;
+/** Of those, how many no agent has been told yet: room for what is new, never the whole of it for one long session. */
+const MAX_UNTOLD = 50;
+/** Corrections kept before any fact, by how lately each was needed. */
+const KEPT_FIRST = 150;
 const MAX_TEXT = 400;
 const DAY = 86_400_000;
 /** A lesson no briefing has picked in this long, unpinned and no correction with a check behind it, is retired. */
@@ -137,8 +142,11 @@ const KIND_TITLE: Record<BrainKind, string> = { correction: "Corrected before: d
  * coming up, then what is newest, as far as the budget goes. Grouped by kind so it reads as a briefing, not a log. A mistake
  * someone had to correct weighs most after a pin, the more so the more often it came back; a retired lesson is left out.
  */
-export function pickBrief(entries: BrainEntry[], task: string, budget = BRIEF_BUDGET, o: { onTopic?: boolean } = {}): BrainEntry[] {
+export function pickBrief(entries: BrainEntry[], task: string, budget = BRIEF_BUDGET, o: { onTopic?: boolean; /** Looked up on purpose (search_lessons): only what matches, pinned or not; one word is enough when few lessons have it (an error's name). */ search?: boolean } = {}): BrainEntry[] {
   const asked = words(task);
+  const has = new Map<string, number>();
+  if (o.search) for (const e of entries) for (const w of words(e.text)) if (asked.has(w)) has.set(w, (has.get(w) ?? 0) + 1);
+  const rare = (w: string) => o.search && has.get(w)! <= Math.max(2, entries.length / 10);
   const now = Date.now();
   const overlapOf = (e: BrainEntry) => [...words(e.text)].filter((w) => asked.has(w)).length;
   const score = (e: BrainEntry) => {
@@ -154,13 +162,13 @@ export function pickBrief(entries: BrainEntry[], task: string, budget = BRIEF_BU
    * 2026-12-15, after comparing Orca and Paradev, which only say what bears on the moment).
    */
   const onTopic = (e: BrainEntry) => {
-    if (e.pinned) return true;
+    if (e.pinned && !o.search) return true;
     const shared = [...words(e.text)].filter((w) => asked.has(w) && !COMMON.has(w));
-    return shared.length >= 2 || shared.some((w) => /[._-]/.test(w));
+    return shared.length >= 2 || shared.some((w) => /[._-]/.test(w) || rare(w));
   };
   const out: BrainEntry[] = [];
   let used = 0;
-  for (const e of [...entries].filter((x) => !x.retired && (!o.onTopic || onTopic(x))).sort((a, b) => score(b) - score(a))) {
+  for (const e of [...entries].filter((x) => !x.retired && (!(o.onTopic || o.search) || onTopic(x))).sort((a, b) => score(b) - score(a))) {
     if (o.onTopic && out.length >= LATER_MAX) break;
     if (used + e.text.length + 4 > budget) continue;
     out.push(e);
@@ -283,6 +291,8 @@ export function correctionOf(events: SessionEvent[], lane: string, since: number
     if (e.body.type !== "instruction") continue;
     const b = e.body;
     if (b.check) return `A check failed: Friday ran \`${b.check}\` after the agent's last change, and it failed.\n${clipText(b.text, 1200)}`;
+    const step = factoryBrief(b.text);
+    if (step) return step.back ? `The work was sent back:\n${clipText(step.back, 1200)}` : "";
     if (!b.mesh) continue;
     if (/^Friday ran `[^`]+` in your folder after you finished/.test(b.text)) return `A check failed:\n${clipText(b.text, 1200)}`;
     if (/ sent "[^"]+" back to you:\n/.test(b.text) || /checked your work on "[^"]+" and found:\n/.test(b.text)) return `The work was sent back:\n${clipText(b.text, 1200)}`;
@@ -390,7 +400,9 @@ export class BrainRegistry {
     for (const l of lessons) {
       const same = have.find((e) => e.key === l.key || e.text.toLowerCase() === l.text.toLowerCase());
       // A retired lesson taught again is current again: it leaves the retired list, back in the briefings.
-      let entry: BrainEntry = same ? { ...withoutRetired(same), text: l.text, kind: l.kind, from, at: now } : { id: randomBytes(5).toString("hex"), key: l.key, text: l.text, kind: l.kind, from, at: now, uses: 0 };
+      // What a person wrote or pinned stays in their words, however an agent would say it now.
+      const theirs = !!same && (!!same.pinned || same.from.tool === "person");
+      let entry: BrainEntry = theirs ? { ...withoutRetired(same), at: now } : same ? { ...withoutRetired(same), text: l.text, kind: l.kind, from, at: now } : { id: randomBytes(5).toString("hex"), key: l.key, text: l.text, kind: l.kind, from, at: now, uses: 0 };
       if (l.kind === "correction") entry = corrected(same, entry, l.check, now);
       if (offered && offersCheck(same, entry)) {
         entry = { ...entry, check: { ...entry.check!, state: "proposed", at: now, ...(from.sid ? { sid: from.sid } : {}) } };
@@ -557,11 +569,23 @@ export class BrainRegistry {
     await this.redis.hdel(this.entriesKey(repo), id);
   }
 
-  /** The retired, then the oldest, least used, unpinned go first once a repo holds more than it can usefully brief from. */
+  /**
+   * What goes once a repo holds more than it can usefully brief from: the retired; then the oldest no agent has been told, past
+   * MAX_UNTOLD of them; then what has gone longest without being needed. Corrections and what a person wrote go last of all, pinned
+   * ones never. By how often each was told, a new lesson was always the least and went as it was saved: a full project learned
+   * nothing more, and a mistake made again always counted as the first (2026-12-23).
+   */
   private async trim(repo: string) {
     const all = await this.list(repo);
-    if (all.length <= MAX_PER_REPO) return;
-    const drop = all.filter((e) => !e.pinned).sort((a, b) => Number(!!b.retired) - Number(!!a.retired) || a.uses - b.uses || a.at - b.at).slice(0, all.length - MAX_PER_REPO);
+    const over = all.length - MAX_PER_REPO;
+    if (over <= 0) return;
+    const kept = (e: BrainEntry) => e.kind === "correction" || e.from.tool === "person";
+    const needed = (e: BrainEntry) => Math.max(e.at, e.briefedAt ?? 0, e.seenAt ?? 0);
+    const spare = new Set(all.filter((e) => !e.pinned && !e.retired && !kept(e) && !e.uses).sort((a, b) => b.at - a.at).slice(MAX_UNTOLD));
+    // Past KEPT_FIRST of them, a correction nobody needed lately makes room like the rest: a project full of them learned nothing new.
+    const old = new Set(all.filter((e) => e.kind === "correction" && e.from.tool !== "person" && e.check?.state !== "added" && !e.pinned && !e.retired).sort((a, b) => needed(b) - needed(a)).slice(KEPT_FIRST));
+    const turn = (e: BrainEntry) => (e.retired ? 0 : spare.has(e) ? 1 : kept(e) && !old.has(e) ? 3 : 2);
+    const drop = all.filter((e) => !e.pinned).sort((a, b) => turn(a) - turn(b) || needed(a) - needed(b)).slice(0, over);
     if (drop.length) await this.redis.hdel(this.entriesKey(repo), ...drop.map((e) => e.id));
   }
 

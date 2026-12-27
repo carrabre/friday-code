@@ -357,6 +357,46 @@ test("the groups the watcher knew are looked at again after a restart, and kept 
   w.stopAll();
 });
 
+// Joseph, 2026-12-24: the work was done and the agent that handed it out slept for hours. The end was noted, and Friday closed in
+// the seconds before the parent's agent was told.
+test("a linked thread's end noted just before Friday closed is told to the parent's agent after the restart, once", async () => {
+  const told: string[] = [];
+  const kid = evs([{ type: "instruction", text: "Audit", interrupt: false }, { type: "run.started", causedBy: 1 }, { type: "agent.message", text: "Three findings: a, b and c.", toolCalls: [] }, { type: "run.ended", outcome: "done" }] as never);
+  const parent = evs([
+    { type: "split.proposed", id: "s1", fromLane: "main", fromName: "C", threads: cleanSplit([{ title: "Audit", task: "a" }]) },
+    { type: "split.answered", id: "s1", answer: "start" },
+    { type: "thread.started", sid: "kid", title: "Audit", tool: "claude", invite: "", fromName: "C", split: "s1" },
+    { type: "group.watch", sid: "kid", title: "Audit", kind: "finished", endSeq: kid.at(-1)!.seq },
+  ] as never);
+  const states: Record<string, SessionState> = {
+    p: { ...shState("p", "Fork", [], []), options: { kind: "code", oneAgent: true } } as unknown as SessionState,
+    kid: { ...shState("kid", "Audit", [], []), options: { parent: "p" }, approvals: {}, asks: {}, openQuestions: {} } as unknown as SessionState,
+  };
+  const start = () =>
+    new GroupWatch({
+      state: async (sid) => states[sid]!,
+      events: async (sid) => (sid === "p" ? parent : kid),
+      append: async (sid, body) => (sid === "p" && parent.push({ seq: parent.length + 1, ts: Date.now(), actor: friday, body } as unknown as SessionEvent), { ok: true }),
+      instruct: async (sid, _lane, text) => (told.push(text), parent.push({ seq: parent.length + 1, ts: Date.now(), actor: friday, body: { type: "instruction", text, interrupt: false } } as unknown as SessionEvent), sid === "p"),
+      open: async () => "",
+      stop: async () => {},
+      away: async () => false,
+      autoOn: async () => false,
+      setAuto: async () => {},
+      startSplit: async () => {},
+      otherTool: async () => null,
+      keep: { add: async () => {}, drop: async () => {}, all: async () => ["p"] },
+      waits: { recall: 1, batch: 5 },
+    });
+  for (let i = 0; i < 2; i++) {
+    const w = start();
+    w.start();
+    await new Promise((r) => setTimeout(r, 400));
+    w.stopAll();
+  }
+  assert.equal(told.filter((x) => /Three findings/.test(x)).length, 1, told.join("\n---\n"));
+});
+
 // The edai400 fork (Arun, 2026-12-15: "it is not accurate at all and it is bugged"): four linked threads deleted from the sidebar
 // stayed in the group as "Working" and still owned their files, so a sibling's every file was a line in the chat.
 test("a linked thread whose session is gone leaves the group once: not listed, and its files no longer owned", async () => {
@@ -613,4 +653,21 @@ test("a split keeps every thread asked for, however many (Arun, 2026-12-22: \"WH
   assert.equal(g.tasks.length, 11);
   assert.equal(startable(g, () => undefined, runningRoom(36, 18)).length, 10, "all that wait on nothing start together");
   assert.equal(startable(g, () => undefined, runningRoom(8, 8)).length, 4, "a small computer starts what it has room for");
+});
+
+// Team mode was taken out on 2026-12-25; the threads it ran are still in people's lists.
+test("a thread that once led a team reads as its linked threads, the team's own notes passed over", () => {
+  const g = groupOf(
+    evs([
+      { type: "group.watch", sid: "p", title: "Job", kind: "began" },
+      { type: "split.proposed", id: "s1", fromLane: "main", fromName: "Claude Code", threads: cleanSplit(THREE) },
+      { type: "split.answered", id: "s1", answer: "start" },
+      { type: "thread.started", sid: "t1", title: "Rates", tool: "claude", invite: "i", fromName: "Claude Code", split: "s1" },
+      { type: "group.watch", sid: "t1", title: "Rates", kind: "mark", seat: "claude", used: 70 },
+      { type: "group.watch", sid: "t1", title: "Rates", kind: "held", seat: "claude", detail: "the totals" },
+      { type: "group.watch", sid: "t1", title: "Rates", kind: "moved", detail: "Picker" },
+    ]),
+  );
+  assert.deepEqual(g.tasks.map((t) => [t.title, t.sid ?? null]), [["Rates", "t1"], ["Picker", null], ["Totals", null]]);
+  assert.deepEqual(startable(g, (sid) => (sid === "t1" ? "done" : undefined)).map((t) => t.title), ["Picker", "Totals"], "the held thread's end is an end like any other");
 });

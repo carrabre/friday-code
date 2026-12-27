@@ -8,7 +8,8 @@ import { ContextGauge } from "../gauge.js";
 import { ContextMenu, MenuButton, relTime, useConfirm } from "../ui.js";
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { CrewTalk, type TalkEntry } from "../crew-talk.js";
-import { CrewTyping, CrewWorkLine, Face, MateChatTop, MateSwitchCard, RoomIntro, RoomsNow, type TalkPiece, TeamRun, TeammateHeader, ThreadChip, ThreadHost, TypingRow, foldTeamTalk, forgetLaneRuns, isAgentTalk, learnLanes, mateOn, mergeSends, noteLaneRuns, pieceOf, plumbing, quietCheckIns, teamEmpty, teamEventKind, threadLaneOf, useLiveHere, useMateTab, useTeamVersion } from "../Teammates.js";
+import { MateSwitchCards } from "../mate-switch-cards.js";
+import { CrewTyping, CrewWorkLine, Face, MateChatTop, RoomIntro, RoomsNow, type TalkPiece, TeamRun, TeammateHeader, ThreadChip, ThreadHost, TypingRow, foldTeamTalk, forgetLaneRuns, isAgentTalk, learnLanes, mateOn, mergeSends, noteLaneRuns, pieceOf, plumbing, quietCheckIns, teamEmpty, teamEventKind, threadLaneOf, useLiveHere, useMateTab, useTeamVersion } from "../Teammates.js";
 import { TalkGroup } from "../talk-group.js";
 import { CrewWaiting, DraftCard } from "../crew-waiting.js";
 import { ENGINE_NAMES, type EngineTool, MAIN_LANE, type Member, type PresenceMember, type SessionEvent } from "../../types.js";
@@ -1499,7 +1500,7 @@ export function ActivityFeed({
               const cont = !!state.options.team && isLocal() && it.kind === "run" && prev?.kind === "run" && prev.lane === it.lane && !breaks[i] && !ownWhy(it) && i !== unreadAt && Math.abs((it.messages[0]?.ts ?? Date.now()) - (prev.messages.at(-1)?.ts ?? prev.ended?.ts ?? 0)) < 10 * 60_000;
               return (
                 // data-seq anchors the catch-up panel's "jump to where you left off".
-                <FeedRow key={feedKey(it)} sketch={it.kind === "run" && it.ended && !state.options.team && i < visible.length - SKETCH_AFTER ? <RunSketch item={it} ctx={ctx} /> : undefined} settled={it.kind === "run" ? !!it.ended : !(it.kind === "event" && it.ev.body.type === "instruction" && stillPending(state, laneId, ctx.delivered).includes(seq))} data-seq={seq} data-lane={laneId} data-feed-sid={ctx.sid} {...(cont ? { "data-cont": "" } : {})} className={`${lane ? "feed-item agent-lane" : "feed-item"}${isSetAside(rewinds, seq, laneId) ? " set-aside" : ""}`} style={lane ? ({ "--tint": agentLook(state, lane.id).tint } as React.CSSProperties) : undefined}>
+                <FeedRow key={feedKey(it)} sketch={it.kind === "run" && it.ended && !state.options.team && i < visible.length - SKETCH_AFTER ? <RunSketch item={it} ctx={ctx} /> : undefined} settled={it.kind === "run" ? !!it.ended : !(it.kind === "event" && (LIVE_ROWS.has(it.ev.body.type) || (it.ev.body.type === "instruction" && stillPending(state, laneId, ctx.delivered).includes(seq))))} data-seq={seq} data-lane={laneId} data-feed-sid={ctx.sid} {...(cont ? { "data-cont": "" } : {})} className={`${lane ? "feed-item agent-lane" : "feed-item"}${isSetAside(rewinds, seq, laneId) ? " set-aside" : ""}`} style={lane ? ({ "--tint": agentLook(state, lane.id).tint } as React.CSSProperties) : undefined}>
                   {breaks[i] && <div className="tm-daybreak" role="separator">{breaks[i]}</div>}
                   {/* Where the new part starts: what arrived after this person last looked, as a line that stays where it was when they opened the room. */}
                   {i === unreadAt && <div className="feed-unread" role="separator" aria-label="New since you looked" {...(i === agentUnreadAt ? { "data-catchup": "" } : {})}><span>New since you looked</span></div>}
@@ -1582,8 +1583,8 @@ export function ActivityFeed({
               <ShipCard ship={state.ship} sid={sid} invite={ctx.invite} may={ctx.me.role === "owner" || driverOf(state, MAIN_LANE)?.id === ctx.me.id} readyNow={state.ship.phase === "queued" && shipPlan(state).ready.length > 0} />
             </Suspense>
           )}
-          {/* A switch to a fallback waiting on you, at the foot of the chat it ran out in (TeammatePage.tsx MateSwitchAsk). */}
-          {isLocal() && state.options.team && laneFilter !== ALL && ctx.identity && <MateSwitchCard identity={ctx.identity} lane={laneFilter} sid={sid} />}
+          {/* A switch to a fallback waiting on you, at the foot of the chat or room it stopped in (MateLimits.tsx). */}
+          {!replaying && state.options.team && ctx.identity && <MateSwitchCards identity={ctx.identity} state={state} me={ctx.me.id} lane={laneFilter === ALL ? null : laneFilter} room={laneFilter === ALL} />}
         </ConversationContent>
         </CodeNotDrawn.Provider>
         <ConversationScrollButton />
@@ -1757,6 +1758,9 @@ export function PendingRun({ ctx, lane, since }: { ctx: Ctx; lane: string; since
     </div>
   );
 }
+
+/** Rows that go on changing after they are written: threads handed out, and where their work came back. Never held as first drawn. */
+const LIVE_ROWS = new Set<string>(["split.proposed", "group.ended"]);
 
 export function FeedRow({ settled, sketch, children, ...div }: React.HTMLAttributes<HTMLDivElement> & { settled: boolean; /** Drawn in its place until the row first comes near the view (RunSketch). */ sketch?: React.ReactNode; "data-seq": number; "data-lane": string; "data-feed-sid"?: string }) {
   const ref = useRef<HTMLDivElement>(null);

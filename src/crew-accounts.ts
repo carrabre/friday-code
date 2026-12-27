@@ -56,6 +56,9 @@ export function mayGoBack(rows: readonly AccountRow[], fromAccount: string | und
   return rows.find((r) => r.id === (fromAccount || OWN))?.loggedIn === true;
 }
 
+/** Whether an account says it is signed out: not when it can't say. */
+export const accountOut = (rows: readonly AccountRow[], id: string | undefined): boolean => rows.find((r) => r.id === (id || OWN))?.loggedIn === false;
+
 /** An account's name for the person: its label, or "its own sign-in" for the tool's own. */
 export const accountName = (rows: readonly AccountRow[], id: string | undefined): string => rows.find((r) => r.id === (id || OWN))?.label ?? (id && id !== OWN ? id : "its own sign-in");
 

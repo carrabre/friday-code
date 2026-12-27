@@ -17,6 +17,9 @@ import type { Bus } from "./bus.js";
 import { heldByPerson } from "./held.js";
 import { codeThread, leadOf, mayWrite, NOT_LINKED } from "./orchestration.js";
 import { laneName } from "./session/core.js";
+import { alreadyHeld, heldText, peerHold, tooLong } from "./held-messages.js";
+import { limitedLanes } from "./limited.js";
+import { looked } from "./looking.js";
 import { laneOf, runOf, type SessionState } from "./session/projection.js";
 import type { SessionStore } from "./session/store.js";
 import { MAIN_LANE, type ActorRef, type EngineMode, type PeerNote, type SessionEvent } from "./types.js";
@@ -25,7 +28,7 @@ const obj = (properties: Record<string, unknown>, required: string[]) => ({ type
 
 /** How many sessions are looked at, newest first: listed, read, messaged and searched alike. */
 export const LOOK_AT = 60;
-/** Messages one run may send to other sessions, and messages two sessions may trade in PEER_WINDOW_MS, before the agents are told to stop. */
+/** Messages one run may send to other sessions, and messages two sessions may trade in PEER_WINDOW_MS, before the next one waits (held-messages.ts). */
 export const MAX_PER_RUN = 6;
 export const MAX_EXCHANGES = 10;
 export const PEER_WINDOW_MS = 20 * 60_000;
@@ -169,9 +172,10 @@ export class LocalPeers implements Peers {
     };
   }
 
-  async send(sid: string, lane: string, req: { to: string; agent?: string; text: string; ask?: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string } | { ok: false; error: string }> {
-    const text = req.text.trim().slice(0, MAX_TEXT);
+  async send(sid: string, lane: string, req: { to: string; agent?: string; text: string; ask?: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string; onHold?: boolean; later?: string } | { ok: false; error: string }> {
+    const text = req.text.trim();
     if (!text) return { ok: false, error: "The message is empty." };
+    if (text.length > MAX_TEXT) return { ok: false, error: tooLong(text.length, MAX_TEXT) };
     const { me, near } = await this.around(sid);
     const found = await this.find(sid, me, near, req.to);
     if (typeof found === "string") return { ok: false, error: found };
@@ -197,14 +201,20 @@ export class LocalPeers implements Peers {
     // Counted on across sessions, from the turn that sends it (agent-mesh behindRun): two sessions' agents can't keep each other
     // going for good by messaging back and forth (2026-10-27 audit).
     const hop = hopBehind(me, events, lane) + 1;
-    if (hop > MAX_HOPS) return { ok: false, error: `This would be the ${hop}th agent in a row woken by another agent's message, so Friday didn't send it. Finish what you can, and say what you needed from ${laneName(s, at)}.` };
-    const lately = exchangesWith(events, s.id, Date.now() - PEER_WINDOW_MS);
-    if (lately >= MAX_EXCHANGES) return { ok: false, error: `This session and "${s.title}" have sent each other ${lately} messages in the last 20 minutes. Settle it yourself, or ask the person.` };
-    const since = runOf(me, lane).sinceSeq;
-    const thisRun = events.filter((e) => e.seq > since && (e.lane ?? MAIN_LANE) === lane && e.body.type === "peer.sent").length;
-    if (thisRun >= MAX_PER_RUN) return { ok: false, error: `This run has already sent ${thisRun} messages to other sessions. Finish your own work, or ask the person.` };
-    const from: PeerNote = { fromSid: sid, fromTitle: me.title, fromLane: lane, fromName: laneName(me, lane), by: { id: me.ownerId, name: me.members[me.ownerId]?.name ?? "" }, hop, ...(req.ask ? { ask: req.ask } : {}) };
+    const read = looked(events).depth(lane) + 1;
+    const now = Date.now();
+    // Out of usage there: it would only wake to fail. A crew's own queue waits for that by itself (hub.ts).
+    const out = s.options.team || runOf(s, at).status === "running" ? undefined : limitedLanes(s, theirLog, now).get(at);
+    const hold = peerHold({ mine: events, theirs: theirLog, other: s.id, lane, runSince: runOf(me, lane).sinceSeq, hop, to: at, looked: read, maxHops: MAX_HOPS, maxExchanges: MAX_EXCHANGES, windowMs: PEER_WINDOW_MS, maxPerRun: MAX_PER_RUN, out, now });
+    const from: PeerNote = { fromSid: sid, fromTitle: me.title, fromLane: lane, fromName: laneName(me, lane), by: { id: me.ownerId, name: me.members[me.ownerId]?.name ?? "" }, hop, looked: read, ...(req.ask ? { ask: req.ask } : {}) };
+    if (hold) {
+      if (!alreadyHeld(s.heldTalk, at, { lane, sid }, text)) await this.store.append(s.id, agent(from.fromName), { type: "mesh.held", id: randomBytes(5).toString("hex"), why: hold.why, until: hold.until, text, peer: { ...from, sentAt: now } }, { lane: at });
+      return { ok: true, sid: s.id, title: s.title, lane: at, name: laneName(s, at), held: false, text, later: heldText(laneName(s, at), hold.why) };
+    }
     await this.store.append(s.id, agent(from.fromName), { type: "instruction", text, interrupt: false, peer: from }, { lane: at });
+    // The same words were waiting: they have just arrived, so the held ones don't come too.
+    const twin = alreadyHeld(s.heldTalk, at, { lane, sid }, text);
+    if (twin) await this.store.append(s.id, agent(from.fromName), { type: "mesh.released", ids: [twin.id] }, { lane: at });
     void this.bus.wake(s.id, at);
     // On hold as its person said: it waits in its queue, and starts nothing until they say (held.ts runnableQueue).
     const onHold = heldByPerson(await this.store.events(s.id), at);
@@ -284,7 +294,7 @@ export const APP_TOOLS: MeshToolDef[] = [
   {
     name: "manage_threads",
     description:
-      "The person's threads in this project: ones you opened and ones they already had. list: each one, where it stands, its branch, when it last moved, and whether the person is writing in it. check: one's latest work (what its agent last said, uncommitted files, last commits; full: true for its last message whole). wait: wait here for a linked thread to end (all: true for every one), 90 seconds unless wait_seconds says; better to end your turn, since Friday wakes you. rename: give one a clearer title (its branch follows while it still has Friday's name and isn't pushed). rename_branch: name a branch for what its work is (this thread's own with no thread, or another's); a branch you rename with git yourself shows in Friday when your turn ends too. hand_off: send one a note its agent acts on. stop: stop one's running turn. close: close one whose work is already in your branch (brought together, or it changed nothing); refused while it works or has work not in yours, so nothing is lost. bring_together: bring threads together as one commit on your branch now, committed by itself once merged, with no checks run by Friday (you check what lands): the threads named in threads (ids or titles), else every finished linked thread (Friday also does this by itself when the last linked thread finishes). settle: a conflict Friday asked you about while bringing threads together, by keep (one side or both) or the whole settled file as content. list also names the branch the finished linked threads are merged on as they finish.",
+      "The person's threads in this project: ones you opened and ones they already had. list: each one, where it stands, its branch, when it last moved, and whether the person is writing in it. check: one's latest work (what its agent last said, uncommitted files, last commits; full: true for its last message whole). wait: wait here for a linked thread to end (all: true for every one), 90 seconds unless wait_seconds says; better to end your turn, since Friday wakes you. rename: give one a clearer title (its branch follows while it still has Friday's name and isn't pushed). rename_branch: name a branch for what its work is (this thread's own with no thread, or another's); a branch you rename with git yourself shows in Friday when your turn ends too. hand_off: send one a note its agent acts on. stop: stop one's running turn. close: close one whose work is already in your branch (brought together, or it changed nothing); refused while it works or has work not in yours, so nothing is lost. With discard: true it goes with its work, working or not: only when the person just told you to throw that work away. bring_together: bring threads together as one commit on your branch now, committed by itself once merged, with no checks run by Friday (you check what lands): the threads named in threads (ids or titles), else every finished linked thread (Friday also does this by itself when the last linked thread finishes). settle: a conflict Friday asked you about while bringing threads together, by keep (one side or both) or the whole settled file as content. list also names the branch the finished linked threads are merged on as they finish.",
     inputSchema: obj(
       {
         action: { type: "string", enum: ["list", "check", "wait", "rename", "rename_branch", "hand_off", "stop", "close", "bring_together", "settle"] },
@@ -295,6 +305,7 @@ export const APP_TOOLS: MeshToolDef[] = [
         wait_seconds: { type: "number", description: "How long to wait, 110 at most (wait)." },
         title: { type: "string", description: "Its new title (rename)." },
         note: { type: "string", description: "What its agent should do or know (hand_off)." },
+        discard: { type: "boolean", description: "Throw its work away, because the person said to (close)." },
         file: { type: "string", description: "The conflicted file, as Friday named it (settle)." },
         keep: { type: "string", enum: ["ours", "theirs", "both"], description: "Settle every conflict in the file by one side: ours (already in), theirs (the thread being merged) or both, ours first (settle). Leave out to send content." },
         content: { type: "string", description: "The whole settled file, no conflict markers, when neither side alone is right (settle)." },

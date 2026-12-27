@@ -10,7 +10,7 @@ import type { TeammateView } from "../teammates.js";
  */
 const seenKey = (id: string) => `friday.mate.seen.${id}`;
 
-export function MateLast({ m, tone, line, active }: { m: Pick<TeammateView, "id" | "said" | "saidAt">; tone: "amber" | "live" | "red" | null; line: string; active: boolean }) {
+export function useMateUnread(m: Pick<TeammateView, "id" | "saidAt">, active: boolean): boolean {
   const [seen, setSeen] = useState(() => Number(localStorage.getItem(seenKey(m.id))));
   // The chat open is the chat read: what it says now is read as it arrives.
   useEffect(() => {
@@ -18,13 +18,19 @@ export function MateLast({ m, tone, line, active }: { m: Pick<TeammateView, "id"
     setSeen(m.saidAt);
     localStorage.setItem(seenKey(m.id), String(m.saidAt));
   }, [active, m.id, m.saidAt, seen]);
+  return !!m.saidAt && m.saidAt > seen && !active;
+}
+
+export function MateLast({ m, tone, line, active, full }: { m: Pick<TeammateView, "id" | "said" | "saidAt">; tone: "amber" | "live" | "red" | null; line: string; active: boolean; /** On a line of its own (crew-row.tsx), "Needs you" is said beside the name and this says what it asks. */ full?: boolean }) {
+  const unread = useMateUnread(m, active);
+  if (tone === "amber" && full) return <span className="crew-one-line s-ask" title={line}>{plainLine(line)}</span>;
   if (tone === "amber") return <span className="crew-one-line s-amber" title={line}>Needs you</span>;
   if (tone) return line ? <span className={`crew-one-line s-${tone}`} title={line}>{tone === "live" ? <Shine on>{line}</Shine> : line}</span> : null;
   if (!m.said) return null;
   return (
     <>
       <span className="crew-one-line" title={m.said}>{plainLine(m.said)}</span>
-      {!!m.saidAt && m.saidAt > seen && !active && <span className="crew-one-dot" role="img" aria-label="Unread" />}
+      {unread && <span className="crew-one-dot" role="img" aria-label="Unread" />}
     </>
   );
 }

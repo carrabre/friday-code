@@ -284,6 +284,10 @@ export interface SavesHealth {
    * has saved), and whether a change is still waiting to be written.
    */
   last?(): { savedAt: number | null; pending: boolean };
+  /** Everything changed so far, on the disk before this resolves; an error when it couldn't be written (crew-home.ts kept). */
+  keep?(): Promise<void>;
+  /** Everything said so far, in its session's log file before this resolves: quicker than `keep`, which writes the rest too. */
+  logged?(): Promise<void>;
 }
 
 /** Where the notice waits until it is shown, in the store itself, so it is still there after a restart nobody saw. */
@@ -497,20 +501,22 @@ export async function localKV(home: string, saveMs = 2000, o: { logCache?: numbe
    * data.json still waits for saveMs; a log ahead of its index after a crash is read whole at the next start (load).
    */
   let logTimer: NodeJS.Timeout | null = null;
+  const logsNow = (): Promise<void> => {
+    if (logTimer) clearTimeout(logTimer);
+    logTimer = null;
+    if (closing || !logs.dirty()) return saving;
+    return (saving = saving
+      .then(() => mkdir(logsDir, { recursive: true, mode: 0o700 }))
+      .then(() => logs.save())
+      .catch(() => {
+        // The whole save that follows tries again, and says so if it can't.
+        dirty = true;
+        if (!timer) schedule(saveMs);
+      }));
+  };
   const quickLogs = () => {
     if (logTimer || closing) return;
-    logTimer = setTimeout(() => {
-      logTimer = null;
-      if (closing || !logs.dirty()) return;
-      saving = saving
-        .then(() => mkdir(logsDir, { recursive: true, mode: 0o700 }))
-        .then(() => logs.save())
-        .catch(() => {
-          // The whole save that follows tries again, and says so if it can't.
-          dirty = true;
-          if (!timer) schedule(saveMs);
-        });
-    }, Math.min(LOG_SAVE_MS, saveMs));
+    logTimer = setTimeout(() => void logsNow(), Math.min(LOG_SAVE_MS, saveMs));
     logTimer.unref?.();
   };
   const changed = () => {
@@ -534,6 +540,13 @@ export async function localKV(home: string, saveMs = 2000, o: { logCache?: numbe
       tell();
     },
     http: (req, res, url) => savesHttp(saves, req, res, url),
+    keep: async () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await save();
+      if (failing) throw new Error(`Friday can't save on this computer: ${failing.reason}`);
+    },
+    logged: logsNow,
     last: () => ({ savedAt, pending: dirty || !!timer || logs.dirty() }),
   };
   return {

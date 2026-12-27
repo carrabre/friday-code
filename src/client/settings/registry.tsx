@@ -16,6 +16,7 @@ import {
 } from "../SettingsPrefs.js";
 import { LanguageControl, SendWhenStopControl, SpeechControl, StartTalkingControl } from "../VoiceSettings.js";
 import { RecordClipsControl, ReviewControl, WalkControl, VerifyControl } from "./ChecksSettings.js";
+import { ClaudeSettingsControl } from "./claude-settings.js";
 import { AutoUpdateControl, IdleCompactControl, UsageSharingControl } from "./rows.js";
 import { FreehandControl } from "./freehand-row.js";
 
@@ -81,6 +82,7 @@ export const SETTINGS: SettingDef[] = [
   // Coding tools
   { id: "tool-updates", page: "tools", card: "On this computer", label: "Keep coding tools up to date", words: "update upgrade version auto", control: ({ identity }) => <AutoUpdateControl identity={identity} />, when: local },
   { id: "idle-compact", page: "tools", card: "On this computer", label: "Tidy context while idle", words: "compact compaction idle cache prompt cache claude code context tokens cost expire", control: ({ identity }) => <IdleCompactControl identity={identity} /> },
+  { id: "claude-settings", page: "tools", card: "On this computer", label: "Claude Code settings file", words: "bedrock aws vertex foundry provider profile profiles settings json file cloud", control: ({ identity }) => <ClaudeSettingsControl identity={identity} /> },
   { id: "tools", page: "tools", card: "On this computer", label: "Coding tools and accounts", words: "claude code codex cursor copilot opencode antigravity sign in sign out account accounts login use for new" },
   { id: "add-tool", page: "tools", card: "On this computer", label: "Add a coding tool", words: "install download acp other agent junie kiro amp droid pi" },
   { id: "default-model", page: "models", card: "Usage", label: "Default model for each coding tool", words: "model default start smart routing opus sonnet haiku fable gpt sol astra luna terra", when: local },
@@ -89,7 +91,9 @@ export const SETTINGS: SettingDef[] = [
 
   // Agents
   { id: "memory", page: "memory", card: "Memory", label: "Learn from every run", words: "memory lessons learned remember forget project brain" },
-  { id: "computer-use", page: "safety", card: "Permissions", label: "Let agents use the screen", words: "computer use permission mouse keyboard control screen recording accessibility" },
+  { id: "computer-use-lock", page: "safety", card: "Permissions", label: "Lock the screen", words: "computer use lock block screen recording accessibility mouse keyboard macos permission folders" },
+  { id: "computer-use", page: "safety", card: "Permissions", label: "Let agents use the screen", words: "computer use permission mouse keyboard control screen recording accessibility screenshot screencapture one app window simulator" },
+  { id: "folder-limits", page: "safety", card: "Permissions", label: "Folders agents work in", words: "folder limits sandbox confined outside access files read write lock", when: local },
   { id: "computer-use-full", page: "safety", card: "Permissions", label: "Full access to the screen", words: "computer use full access without asking crew click type" },
   { id: "usage-limits", page: "models", card: "Usage", label: "Limits, costs and tokens", words: "usage budget spend cost plan price tokens credits weekly accounts reset week 5-hour" },
   { id: "freehand", page: "safety", card: "Experimental", label: "Freehand", words: "experimental shell only no instructions nudges system prompt harness bare", control: ({ identity }) => <FreehandControl identity={identity} /> },
@@ -115,11 +119,14 @@ export const SETTINGS: SettingDef[] = [
   { id: "tickets-auto", page: "git", card: "Ticket to PR", label: "Start as soon as it's read", words: "ticket issue linear auto start pull request", when: local },
   { id: "ci-fixer", page: "git", card: "Ticket to PR", label: "Fix red CI", words: "ci fixer failing checks actions build red", when: local },
   { id: "own-accounts", page: "safety", card: "Safe at work", label: "Your own accounts only", words: "sign in login accounts", when: local },
+  { id: "saved-logins", page: "safety", card: "Safe at work", label: "Saved sign-ins", words: "password login remember crew browser site forget remove", when: local },
   { id: "protected-paths", page: "safety", card: "Safe at work", label: "Protected paths", words: "keep out migrations infrastructure codeowners never change", when: local },
   { id: "out-log", page: "safety", card: "Safe at work", label: "What went out", words: "audit log push pull request reply review merge as you", when: local },
   { id: "chrome", page: "connections", card: "Apps", label: "Chrome", words: "browser extension side panel tab share pair code", when: local },
   { id: "slack", page: "connections", card: "Apps", label: "Slack", words: "mention dm socket thread integration" },
   { id: "linear", page: "connections", card: "Apps", label: "Linear", words: "issue issues agent delegate assign integration" },
+  { id: "telegram", page: "connections", card: "Apps", label: "Telegram", words: "bot chat phone message crew mate botfather link code", when: local },
+  { id: "discord", page: "connections", card: "Apps", label: "Discord", words: "bot chat phone message crew mate server channel link code", when: local },
 
   // Devices
   { id: "this-computer", page: "devices", card: "This computer", label: "This computer", words: "machine connect connected runner" },

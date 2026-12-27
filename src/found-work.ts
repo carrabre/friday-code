@@ -31,6 +31,8 @@ export interface FoundItem {
   ask: string;
   url?: string;
   issue?: IssueRef;
+  /** The workflow it is about, for checks. */
+  workflow?: string;
 }
 
 export const SIZE_MINUTES: Record<FoundSize, number> = { XS: 10, S: 20, M: 45 };
@@ -85,6 +87,7 @@ export function ciFindings(runs: CiRun[], o: { repo: string; folder: string; bra
             kind: "broken",
             repo: o.repo,
             folder: o.folder,
+            workflow: name,
             title: `${name} is failing on ${o.branch}`,
             why: `Its last ${list.findIndex((r) => r.conclusion === "success") === -1 ? list.length : list.findIndex((r) => r.conclusion === "success")} runs on ${o.branch} failed`,
             size: "S",
@@ -96,15 +99,18 @@ export function ciFindings(runs: CiRun[], o: { repo: string; folder: string; bra
       );
       continue;
     }
+    // Failing now and then is failing, passing and failing again: one bad stretch that ended was put right by somebody.
+    const stretches = list.filter((r, i) => r.conclusion === "failure" && list[i - 1]?.conclusion !== "failure").length;
     // Two failures in twenty is the least that isn't a one-off; more than half is broken more than flaky, and said as broken above
     // only once three in a row fail.
-    if (failed >= 2 && list.length >= 6)
+    if (stretches >= 2 && list.length >= 6)
       out.push(
         item(
           {
             kind: "flaky",
             repo: o.repo,
             folder: o.folder,
+            workflow: name,
             title: `${name} fails now and then on ${o.branch}`,
             why: `Failed ${failed} of its last ${list.length} runs`,
             size: "S",
@@ -207,15 +213,15 @@ export interface BlamedTodo {
 /** A TODO or FIXME you wrote at least this long ago: newer ones are still yours to get to. */
 export const TODO_AGE_MS = 14 * 24 * 3600_000;
 
-/** TODOs this person wrote two weeks ago or more, oldest first, two per repo at most. */
-export function todoFindings(todos: BlamedTodo[], o: { repo: string; folder: string; me: string; now?: number }): FoundItem[] {
+/** TODOs this person wrote two weeks ago or more, oldest first, two per repo at most unless `most` says otherwise. */
+export function todoFindings(todos: BlamedTodo[], o: { repo: string; folder: string; me: string; now?: number; most?: number }): FoundItem[] {
   const now = o.now ?? Date.now();
   const me = o.me.trim().toLowerCase().replace(/^<|>$/g, "");
   if (!me) return [];
   return todos
     .filter((t) => t.authorMail.trim().toLowerCase().replace(/^<|>$/g, "") === me && now - t.authorTime * 1000 >= TODO_AGE_MS)
     .sort((a, b) => a.authorTime - b.authorTime)
-    .slice(0, 2)
+    .slice(0, o.most ?? 2)
     .map((t) => {
       const what = one(t.text.replace(/^.*?\b(?:TODO|FIXME)\b(?:\([^)]*\))?[:\s-]*/i, "").replace(/\s*(\*\/|-->)\s*$/, ""), 100) || "a TODO";
       const weeks = Math.floor((now - t.authorTime * 1000) / (7 * 24 * 3600_000));
@@ -239,6 +245,18 @@ export function readBlame(porcelain: string): { authorMail: string; authorTime: 
   const mail = porcelain.match(/^author-mail (.+)$/m)?.[1];
   const time = Number(porcelain.match(/^author-time (\d+)$/m)?.[1]);
   return mail && Number.isFinite(time) ? { authorMail: mail, authorTime: time } : null;
+}
+
+/** The same for many lines of one file (`-L` more than once): who wrote each, by its line number now. */
+export function readBlames(porcelain: string): Map<number, { authorMail: string; authorTime: number }> {
+  const out = new Map<number, { authorMail: string; authorTime: number }>();
+  // Each line's own text starts with a tab, so nothing in the file can pass for a header.
+  for (const part of porcelain.split(/^(?=[0-9a-f]{40,64} \d+ \d+)/m)) {
+    const line = Number(/^\S+ \d+ (\d+)/.exec(part)?.[1]);
+    const b = readBlame(part);
+    if (line && b) out.set(line, b);
+  }
+  return out;
 }
 
 /** Lines of `git grep -n -I -E <pattern>`: file, line and text. A path with a colon in it is read up to the line number. */

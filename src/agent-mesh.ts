@@ -1,4 +1,5 @@
 import { putOff } from "./agent/announced.js";
+import { comesBack, inParts, lastWords, REPORT_WAIT_MS, taskReport, untoldReports } from "./task-report.js";
 import { BOOKKEEPING } from "./keep-going.js";
 import { ownPlan, whoseWork } from "./own-plan.js";
 import { repeatsWithin } from "./crew-dupes.js";
@@ -17,12 +18,12 @@ export interface Peers {
   read(sid: string, lane: string, to: string, full?: boolean): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
   /** The sessions this agent could message, with when each was last active (for the threads note: relatedThreads). */
   nearby?(sid: string, lane: string): Promise<{ s: SessionState; at: number }[]>;
-  send(sid: string, lane: string, req: { to: string; agent?: string; text: string; /** A question its agent waits on (ask_session): the id its answer comes back with. */ ask?: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string; /** That agent is on hold as a person said: the message waits for it. */ onHold?: boolean } | { ok: false; error: string }>;
+  send(sid: string, lane: string, req: { to: string; agent?: string; text: string; /** A question its agent waits on (ask_session): the id its answer comes back with. */ ask?: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string; /** That agent is on hold as a person said: the message waits for it. */ onHold?: boolean; /** A guard held it (held-messages.ts): it arrives by itself, and this is what the sender is told. */ later?: string } | { ok: false; error: string }>;
 }
 import { type Limited, limitedLanes, limitedTask, limitTargets, offProvider, personBehind, sameFolder, whereWorkIs } from "./limit-handoff.js";
 import { commandFailed, TEST_CMD } from "./receipt.js";
 import { compare, failingTests, onlyPre, type Baseline } from "./baseline.js";
-import { heldByPerson } from "./held.js";
+import { endedByPerson, heldByPerson, standingStop, stopsOn, takesBoard } from "./held.js";
 import { nearLimit, type ToolWindow } from "./routing.js";
 import { KIND_WORDS, skillOf, strongAt, taskKind, type Skills, type TaskKind } from "./strengths.js";
 import { laneName } from "./session/core.js";
@@ -38,7 +39,13 @@ import { CallLedger } from "./call-ledger.js";
 import { linkedRows, pickRow, rowLine, STATE_WORDS, threadRow, WAIT_AGAIN, WAIT_MS, waitThreads, type ThreadRow } from "./linked-threads.js";
 import { owesAnswer, sleeps, Sleeps } from "./sleep.js";
 import { planHolds } from "./mesh-rules.js";
+import type { StartRoom } from "./start-room.js";
+import { talkIndex } from "./talk-index.js";
 import { loopBetween } from "./team-away.js";
+import { didWork } from "./did-work.js";
+import { looked, readsOnly } from "./looking.js";
+import { asksBack, HANDED_MAX_MS, handedTells, heardBack, reportsAnyway, SETTLE_MS, stoppedByPerson, type HandedTell, wentOn, within } from "./handed-work.js";
+import { alreadyHeld, ANSWER_HOLD_MS, heldText, idleHold, LEAVE_STOPPED, readHold, roomAt, RUN_HOLD_MS, type HeldMessage, type HoldWhy } from "./held-messages.js";
 import { SKILL_TOOLS } from "./team-skills.js";
 import { ARTIFACT_TOOLS } from "./artifacts.js";
 import { CODE_SHOW_INSTRUCTIONS, NO_CARDS } from "./gen-ui.js";
@@ -66,13 +73,15 @@ export { meshHead } from "./mesh-note.js";
  * in the feed. An ask waits for its answer, which is the asked agent's last words in the turn that handled it, or what it sent
  * with reply_to_agent (Arun, 2026-10-19: "research ways for coding tools in the workspace sessions to talk to each other too").
  *
- * What stops it running away: a hop limit along a chain of agents waking agents, a cap on the back-and-forth between two of
- * them and on what one run sends, a refusal to ask an agent that is itself waiting on the asker, and a pause any person can
- * press. Hitting a limit pauses it too, for a person to look. What a message may do is what the person behind the sender could
- * do, as for a handoff.
+ * What stops it running away: a hop limit along a chain of agents waking agents with no work done in between, a cap on the
+ * back-and-forth between two of them and on what one run sends. A message past one of them is held and arrives later, never
+ * dropped (held-messages.ts). What a message may do is what the person behind the sender could do, as for a handoff.
  */
 
-/** Past this many agent-to-agent steps in a chain (A woke B woke C…), that one message is refused. Talk itself never pauses. */
+/**
+ * Past this many agent-to-agent steps in a chain (A woke B woke C…) with no work done in any of them, that one message waits a while
+ * (held-messages.ts). Talk itself never pauses, and a turn that did work starts the count again (behindRun).
+ */
 export const MAX_HOPS = 4;
 
 /**
@@ -139,10 +148,13 @@ export const ASK_WAIT_MS = 4 * 60_000;
 export const BUSY_ASK_WAIT_MS = 90_000;
 export const ASK_WAIT_MAX_MS = 15 * 60_000;
 const MAX_TEXT = 8000;
+const DAY_MS = 86_400_000;
 /** A reply or report that runs past a message: cut, and said where it was, so the reader knows there was more. */
 export const cut = (text: string, n = MAX_TEXT): string => (text.length > n ? `${text.slice(0, n - 70)}\n[Cut: ${(text.length - n + 70).toLocaleString("en-US")} more characters were left out.]` : text);
 
 const FRIDAY: ActorRef = { id: "friday", name: "Friday", kind: "system" };
+/** Who the board's own reports are from. */
+const BOARD_NAME = "The board";
 const agentActor = (name: string): ActorRef => ({ id: "agent", name, kind: "agent" });
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -187,7 +199,16 @@ export interface MeshResult {
    * chrome (chrome-link.ts): a click the person says yes to first. The runner asks it as a go-ahead of this kind (trusted kinds
    * and Away as for any other), and on a yes calls the tool again with `pass`, which only it is given.
    */
-  goAhead?: { tag: GoAhead; item: string; why: string; pass: string };
+  goAhead?: {
+    tag: GoAhead;
+    item: string;
+    /** The rest of what doesn't fit one item (a long mail): the card shows it all. */
+    more?: string[];
+    /** Only the person's own press says yes: no trust, rule, night list or Full access does (mailbox/outgoing.ts). */
+    hostsOwn?: boolean;
+    why: string;
+    pass: string;
+  };
 }
 
 /** What preview_screenshot asks the runner to capture: a page on its own machine, at this size. */
@@ -894,7 +915,8 @@ export const SUGGEST_TOOLS: MeshToolDef[] = [
       "Offer the person work they didn't ask for (a card under your reply: Go ahead or Not now), when you see something worth doing: a failing check you could fix, a reply you could draft, a routine's worth of repeat work. You never start it: it begins as a normal turn only if they say go ahead. Offer rarely; never the same thing twice, and not after they said not now to it.",
     inputSchema: obj(
       {
-        text: { type: "string", description: "What you'd tell them, one or two plain sentences." },
+        title: { type: "string", description: "What it is, in up to six words: \"Three replies, ready to read\"." },
+        text: { type: "string", description: "What you'd tell them, one short plain sentence." },
         task: { type: "string", description: "The complete instruction you would work from if they say go ahead." },
       },
       ["text", "task"],
@@ -929,6 +951,8 @@ export const SUGGEST_TOOLS: MeshToolDef[] = [
         text: { type: "string", description: "The line to keep." },
         kind: { type: "string", enum: ["fact", "lesson"], description: "fact (the default), or lesson: how to do something better next time." },
         section: { type: "string", enum: ["About you", "People", "How we work", "Facts"], description: "Where it goes; chosen for you if left out." },
+        everyone: { type: "boolean", description: "Keep it for every crew mate, not only you: the person's name or time zone, where a number comes from and what counts in it (\"Friday downloads: GitHub releases, installers only, no update checks\")." },
+        replaces: { type: "string", description: "With everyone: a few words of the crew's fact this takes the place of." },
       },
       ["text"],
     ),
@@ -1033,14 +1057,24 @@ function behindRun(state: SessionState, events: SessionEvent[], lane: string): {
   if (cause?.body.type === "instruction") {
     const b = cause.body;
     if (cause.actor.kind === "human") return { person: { id: cause.actor.id, name: cause.actor.name }, hop: 0 };
-    if (b.mesh) return { person: b.mesh.by, hop: b.mesh.hop };
+    // Only agents waking agents with nothing done in between count: a turn that did work, or that a person wrote to, starts afresh
+    // (2026-12-24: coordinator, builder, reviewer, security, visual and back is five, and its finished report was turned away).
+    const hop = (n: number) => (freshChain(events, lane, started!.seq) ? 0 : n);
+    if (b.mesh) return { person: b.mesh.by, hop: hop(b.mesh.hop) };
     // Counted across sessions and through Friday's own wakes and switches, not started again at each (2026-10-27 audit: the hop
     // limit restarted at every wake, switch and cross-session message, so agents could keep each other going for good).
-    if (b.peer) return { person: b.peer.by, hop: b.peer.hop ?? 1 };
-    if (b.hop !== undefined) return { person: driverOf(state, lane), hop: b.hop };
-    if (cause.actor.kind === "agent") return { person: driverOf(state, lane), hop: 1 };
+    if (b.peer) return { person: b.peer.by, hop: hop(b.peer.hop ?? 1) };
+    if (b.hop !== undefined) return { person: driverOf(state, lane), hop: hop(b.hop) };
+    if (cause.actor.kind === "agent") return { person: driverOf(state, lane), hop: hop(1) };
   }
   return { person: driverOf(state, lane), hop: 0 };
+}
+
+/** Whether the turn on `lane` since `from` did any work, or was handed a person's message. */
+function freshChain(events: SessionEvent[], lane: string, from: number): boolean {
+  if (didWork(events, lane, from)) return true;
+  const given = new Set(events.flatMap((e) => (e.seq > from && (e.lane ?? MAIN_LANE) === lane && e.body.type === "instructions.delivered" ? e.body.seqs : [])));
+  return events.some((e) => given.has(e.seq) && e.actor.kind === "human" && e.body.type === "instruction");
 }
 
 /** How many agent-to-agent steps led to the run now on `lane`, or to the one before `before` (a wake set in it). */
@@ -1073,7 +1107,9 @@ export function askerOf(state: SessionState, ask: Pick<MeshAsk, "fromLane" | "ta
 
 /** Whether `from` is waiting, directly or along a chain of open asks, on an answer from `on`. */
 export function waitsOn(state: SessionState, from: string, on: string): boolean {
-  const open = Object.values(meshOf(state).asks).filter((a) => !a.reply && a.unwaitedSeq === undefined);
+  // Not work it handed out: nobody waits in their turn for that (assign_task), and counted here, an agent couldn't ask whoever gave it
+  // its task a question about it.
+  const open = Object.values(meshOf(state).asks).filter((a) => !a.reply && !a.task && a.unwaitedSeq === undefined);
   const seen = new Set<string>();
   const walk = (lane: string): boolean => {
     if (lane === on) return true;
@@ -1085,11 +1121,12 @@ export function waitsOn(state: SessionState, from: string, on: string): boolean 
 }
 
 /** What an asked agent's turn came to, as its answer: its last words without a tool call, else its last words at all. */
-export function answerFrom(events: SessionEvent[], lane: string, after: number, before: number): string {
-  const said = events.filter((e) => e.seq > after && e.seq < before && (e.lane ?? MAIN_LANE) === lane && e.body.type === "agent.message" && !!e.body.text.trim());
-  const last = said.findLast((e) => e.body.type === "agent.message" && !e.body.toolCalls.length) ?? said.at(-1);
-  return last?.body.type === "agent.message" ? last.body.text.trim() : "";
-}
+export const answerFrom = lastWords;
+
+/** A question's asker waits a little for an agent that stopped and is about to go on; longer, and it is told now. */
+const SOON_MS = 15 * 60_000;
+/** What it reports of the work it was given at `got` (task-report.ts). */
+const reportOf = (events: SessionEvent[], lane: string, got: SessionEvent, before: number) => taskReport(events, lane, got, before, (s) => !!(waitingOn(s) || putOff(s)));
 
 /** Where a session's agents work, as projects: a repo by name, else the folder (a lane's own copy counts as the folder it copies). */
 function projectsOf(s: SessionState): Set<string> {
@@ -1177,7 +1214,7 @@ export function staleWake(state: SessionState, events: SessionEvent[], w: { lane
   return !waitingOn(said) && !putOff(said);
 }
 
-type Sent = { ok: true; id: string; to: string; toName: string; busy: boolean; offline: boolean; /** On hold as a person said: it reads it once they let it go on. */ held: boolean } | { ok: false; error: string };
+type Sent = { ok: true; id: string; to: string; toName: string; busy: boolean; offline: boolean; /** On hold as a person said: it reads it once they let it go on. */ held: boolean; /** A guard held it: it arrives by itself (held-messages.ts), and this is what the sender is told. */ later?: string } | { ok: false; error: string };
 type Waited = { reply: string } | { gone: true } | { timeout: true };
 
 /** A model's service failing, not the work: a 5xx, overloaded, unavailable. */
@@ -1256,6 +1293,8 @@ export class AgentMesh {
   goalTool: { call(sid: string, lane: string, args: Record<string, unknown>): Promise<MeshResult> } | null = null;
   /** manage_machines (MACHINES_TOOL, local/machines.ts): the person's VMs, linked computers and hosts. Set by the app on this computer's own Friday. */
   machinesTool: { call(sid: string, lane: string, args: Record<string, unknown>, ctx: { mine: boolean; mode: EngineMode }, signal?: AbortSignal): Promise<MeshResult> } | null = null;
+  /** send_email and save_event (mailbox/outgoing.ts): offered while an account they'd use is connected. Set by the app. */
+  outgoing: { listing(sid: string): Promise<MeshToolDef[]>; call(sid: string, lane: string, name: string, args: Record<string, unknown>, mode: EngineMode): Promise<MeshResult> } | null = null;
   /**
    * The duplicate check (crew-dupes.ts; spec 24 wave 2): another crew mate already on the same work, by its name and what it is on;
    * null when nobody is, or this isn't a crew's place. Set by the app.
@@ -1374,6 +1413,7 @@ export class AgentMesh {
     if (this.chromeTools && (await this.chromeTools.offered(sid).catch(() => false))) l = { tools: [...l.tools, CHROME_TOOL as MeshToolDef], instructions: `${l.instructions}${CHROME_INSTRUCTIONS}` };
     if (this.lessons) l = { ...l, tools: [...l.tools, ...LESSON_TOOLS] };
     if (this.machinesTool) l = { tools: [...l.tools, MACHINES_TOOL], instructions: `${l.instructions}${MACHINES_INSTRUCTIONS}` };
+    if (this.outgoing) l = { ...l, tools: [...l.tools, ...(await this.outgoing.listing(sid).catch(() => []))] };
     if (this.designTool) l = { ...l, tools: [...l.tools, this.designTool.tool] };
     const plain = this.genUi && (fresh ? codeThread(fresh) : await this.plainChat(sid));
     if (this.genUi) l = { tools: [...l.tools, ...(plain ? this.genUi.tools.filter((t) => t.name === "show") : this.genUi.tools)], instructions: `${l.instructions}${plain ? CODE_SHOW_INSTRUCTIONS : this.genUi.instructions}` };
@@ -1398,6 +1438,7 @@ export class AgentMesh {
       const state = await this.store.state(sid);
       const open = Object.values(meshOf(state).asks).filter((a) => !a.reply);
       for (const ask of open.filter((a) => a.toLane === lane)) await this.deliver(sid, ask, why, true, true, true);
+      await this.answerPeerAsks(sid, lane, { gone: why });
       for (const ask of open.filter((a) => a.fromLane === lane && !a.task)) {
         if (pendingFor(state, ask.toLane).includes(ask.seq)) await this.store.append(sid, FRIDAY, { type: "instruction.withdrawn", seq: ask.seq }, { lane: ask.toLane });
         await this.store.append(sid, FRIDAY, { type: "mesh.replied", id: ask.id, fromLane: ask.toLane, fromName: ask.toName, toLane: lane, toName: ask.fromName, text: why, auto: true }, { lane });
@@ -1441,6 +1482,7 @@ export class AgentMesh {
       // went with it, and the teammate sat idle with its orders unread (2026-10-27 audit).
       const sent = await this.send(sid, lane, { to: name, text: `New orders from the lead, in place of what you were doing: ${text}`, kind: "tell", interrupt: running });
       if (!sent.ok) return { output: sent.error, isError: true };
+      if (sent.later) return { output: sent.later };
       return { output: sent.held ? `${name} is on hold until the person says, so your orders wait for it.` : running ? `${name} takes your orders now: its turn stops and the next one starts on them.` : `${name} wasn't mid-turn: it starts on your orders now.` };
     }
     return { output: "Say which: stop or redirect.", isError: true };
@@ -1581,6 +1623,7 @@ export class AgentMesh {
           const mode: EngineMode = (await this.store.state(sid)).engines[lane]?.mode ?? "edits";
           return await this.machinesTool.call(sid, lane, args, { mine: looks || (await this.ownersRun(sid, lane)), mode }, signal);
         }
+        case "send_email": case "save_event": return this.outgoing ? await this.outgoing.call(sid, lane, name, args, (await this.store.state(sid)).engines[lane]?.mode ?? "edits") : { output: "No email or calendar is connected here.", isError: true };
         case "make_artifact": case "edit_artifact": case "update_table": case "read_artifact": case "list_artifacts": case "note_artifact": case "room_plan": return this.artifactTools ? await this.artifactTools.call(sid, lane, name, args) : { output: "There's no crew here, so no artifacts.", isError: true };
         case "list_skills": case "use_skill": case "save_skill": return this.skillTools ? await this.skillTools.call(sid, lane, name, args) : { output: "There's no crew here.", isError: true };
         case "search_sessions": case "start_session": case "manage_threads": case "manage_automation": return this.appTools ? await this.appTools.call(sid, lane, name, args) : { output: "That isn't available here.", isError: true };
@@ -1653,6 +1696,7 @@ export class AgentMesh {
           // Its record lands here too, as Friday Code's does: what was said, and to which agent where.
           const name = laneName(await this.store.state(sid), lane);
           await this.store.append(sid, agentActor(name), { type: "peer.sent", to: { sid: r.sid, title: r.title, lane: r.lane, name: r.name }, text: r.text, held: r.held }, { lane });
+          if (r.later) return { output: `${r.later} Carry on with your own work, or end your turn.` };
           return {
             output: r.held
               ? `Sent to ${r.name} in "${r.title}". The person you work for can't steer that agent, so it waits there until someone who can lets it through. Carry on with your own work.`
@@ -1664,6 +1708,7 @@ export class AgentMesh {
         case "message_agent": {
           const r = await this.send(sid, lane, { to: str(args.to), text: str(args.text), kind: "tell" });
           if (!r.ok) return { output: r.error, isError: true };
+          if (r.later) return { output: `${r.later} Carry on with your own work, or end your turn.` };
           return { output: `Sent to ${r.toName}. ${r.held ? `${r.toName} is on hold until the person says, so it reads it then.` : r.offline ? "It is offline, so it reads it when it is back." : r.busy ? "It is busy, so it reads it when its current work is done." : "It reads it now."} Carry on with your own work; don't wait for an answer.` };
         }
         case "message_team":
@@ -1807,7 +1852,9 @@ export class AgentMesh {
   /** Wakes this process has fired, by session and id (fireWake's claim). */
   private wakesTaken = new Map<string, number>();
 
-  async fireWake(sid: string, id: string, why: string, detail = "", as?: { text: string; next?: EventBody }): Promise<boolean> {
+  async fireWake(sid: string, id: string, why: string, detail = "", as?: { text?: string; next?: EventBody; /** A person stopped what it waited on: told when it next runs, not woken for it. */ quiet?: boolean }): Promise<boolean> {
+    // Whichever of Friday's words on a person's Stop gets there first, it says to leave the work alone (`text` says it already).
+    if (as?.quiet) detail = detail ? `${detail}\n\n${LEAVE_STOPPED}` : LEAVE_STOPPED;
     if (!(await this.store.exists(sid))) return false;
     const state = await this.store.state(sid);
     const w = state.wakes?.[id];
@@ -1816,7 +1863,8 @@ export class AgentMesh {
     // Put on hold by a person since it asked: Friday's own wake is spent, and the agent isn't told to carry on (held.ts). One it
     // asked for itself is kept, and goes off once the hold lifts (dueWakes): spent on the hold, what it waited on was never told
     // it (2026-10-27 audit).
-    const held = heldByPerson(events, w.lane);
+    // A person's Stop is kept the same way: nothing of Friday's own starts an agent they stopped.
+    const held = heldByPerson(events, w.lane) || stoppedByPerson(events, w.lane);
     if (held && !w.auto) return false;
     // Taken by one caller only: the time and the turn it waits on can both come at once, each reading it as still set, and it
     // went off twice (2026-10-27 audit). Taken here in one step, nothing awaited between looking and taking, and in Redis for
@@ -1831,14 +1879,14 @@ export class AgentMesh {
     // A wake starts a chain rather than lengthening one, as the board's hand-outs do (Arun, 2026-10-28: the hop limit stopped a
     // night's work at its fourth wake); agents keeping each other going in circles are caught where they message.
     // In one write: gone from the session and told, or neither. Between two, a Friday that closed there lost the wake.
-    const sent = await this.store.appendAll(sid, FRIDAY, [fired, ...(held ? [] : [{ type: "instruction" as const, text, interrupt: false, hop: 1 }]), ...(as?.next ? [as.next] : [])], { lane: w.lane }).catch(() => ({ ok: false as const }));
+    const sent = await this.store.appendAll(sid, FRIDAY, [fired, ...(held ? [] : as?.quiet ? [this.noteLater(state, w.lane, text)] : [{ type: "instruction" as const, text, interrupt: false, hop: 1 }]), ...(as?.next ? [as.next] : [])], { lane: w.lane }).catch(() => ({ ok: false as const }));
     if (!sent.ok) {
       // Not told: still set, and free to go off again.
       this.wakesTaken.delete(claim);
       void this.store.redis?.del(taken).catch(() => {});
       return false;
     }
-    if (!held) void this.bus.wake(sid, w.lane);
+    if (!held && !as?.quiet) void this.bus.wake(sid, w.lane);
     return true;
   }
 
@@ -1846,25 +1894,49 @@ export class AgentMesh {
    * The wakes this agent asked for that went off while it was on hold and were kept (fireWake), now that it is not: each goes off
    * for what it waited on. Looked at as its turn ends, so the person's word that lifted the hold is answered first.
    */
-  private async dueWakes(sid: string, lane: string, now = Date.now()): Promise<void> {
+  private async dueWakes(sid: string, lane: string, now = Date.now(), /** From the periodic look (sweepTalk): its own too, for what ended a while ago and was never told. */ swept = false, room?: StartRoom): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
-    const mine = Object.values(state.wakes ?? {}).filter((w) => w.lane === lane && !w.auto);
-    if (!mine.length || heldByPerson(events, lane)) return;
+    const mine = Object.values(state.wakes ?? {}).filter((w) => w.lane === lane && (swept || !w.auto));
+    if (!mine.length || heldByPerson(events, lane) || stoppedByPerson(events, lane)) return;
     for (const w of mine) {
       if (w.on.threads) await this.sleep.look(sid, w.id);
-      const ended = w.on.lane ? events.find((e) => e.seq > w.seq && (e.lane ?? MAIN_LANE) === w.on.lane && e.body.type === "run.ended" && e.body.outcome !== "waiting" && !e.body.cut) : undefined;
-      const t = w.on.task ? state.board?.tasks.find((x) => x.id === w.on.task && (x.status === "done" || x.status === "blocked")) : undefined;
-      const why = ended
-        ? `${laneName(state, w.on.lane!)} finished its turn while you were on hold.`
-        : t
-          ? `The board task "${t.title}" is ${t.status === "done" ? "done" : "stuck"}.`
-          : w.on.at && w.on.at <= now
-            ? "Your time came while you were on hold."
-            : w.on.thread
-              ? await threadRow(this.store, w.on.thread).then((r) => (r?.ended ? `The thread "${r.title}" ended while you were on hold.` : ""))
-              : "";
-      if (why) await this.fireWake(sid, w.id, why);
+      const why = await this.wakeCause(state, events, w, now, swept);
+      const stop = swept && w.on.lane && why ? events.findLast((e) => e.seq > w.seq && (e.lane ?? MAIN_LANE) === w.on.lane && ["run.started", "run.ended", "run.pause", "run.cancel"].includes(e.body.type)) : undefined;
+      // Its try again called off by the Stop: it ended by the person's doing too.
+      const quiet = endedByPerson(stop) || (stop?.body.type === "run.ended" && stop.body.outcome === "error" && stoppedByPerson(events, w.on.lane!));
+      if (why && !quiet && room && !room.may(sid, lane, runOf(state, lane).status === "running")) return;
+      if (why) await this.fireWake(sid, w.id, why, "", quiet ? { quiet } : undefined);
     }
+  }
+
+  /** What a wake waited on, when that has already happened; "" when it hasn't. `swept`: only what ended long enough ago that its own end isn't still being handled. */
+  private async wakeCause(state: SessionState, events: SessionEvent[], w: { seq: number; on: { lane?: string; task?: string; thread?: string; at?: number } }, now: number, swept: boolean): Promise<string> {
+    const meanwhile = swept ? "" : " while you were on hold";
+    const { lane, task, thread, at } = w.on;
+    if (lane) {
+      const name = laneName(state, lane);
+      if (swept && lane !== MAIN_LANE && !lanesOf(state).includes(lane)) return "The agent you waited on is no longer here, so its turn won't finish.";
+      const over = events.filter((e) => e.seq > w.seq && (e.lane ?? MAIN_LANE) === lane && (!swept || now - e.ts >= SETTLE_MS));
+      const ended = over.findLast((e) => e.body.type === "run.ended" && e.body.outcome !== "waiting" && !e.body.cut);
+      const failed = swept && ended?.body.type === "run.ended" && ended.body.outcome === "error" ? (ended.body.error ?? "") : null;
+      // Friday tries it again by itself: its end is still to come.
+      if (ended && !(failed !== null && state.resumes[lane])) return failed !== null ? `${name} stopped with an error: ${clip(failed, 200)}` : `${name} finished its turn${meanwhile}.`;
+      const stop = swept && runOf(state, lane).status !== "running" ? over.findLast((e) => e.body.type === "run.pause" || e.body.type === "run.cancel") : undefined;
+      if (stop) return `${stop.actor.name} stopped ${name}'s turn.`;
+    }
+    if (task) {
+      const t = state.board?.tasks.find((x) => x.id === task);
+      if (t?.status === "done" || t?.status === "blocked") return `The board task "${t.title}" is ${t.status === "done" ? "done" : "stuck"}.`;
+      // Dropped, or its board replaced by another: it lands no more.
+      if (swept && (!t || t.status === "cancelled")) return `The board task "${t?.title ?? task}" was dropped, so it won't land.`;
+    }
+    // A time on its own is the clock's (tickWakes); one that came while it was on hold is told here.
+    if (at && at <= now && !swept) return "Your time came while you were on hold.";
+    if (thread) {
+      const r = await threadRow(this.store, thread);
+      if (r?.ended) return `The thread "${r.title}" ended${meanwhile}.`;
+    }
+    return "";
   }
 
   /** The agent on `lane` finished its turn: whoever waits on it is woken, with its last words. */
@@ -1983,15 +2055,18 @@ export class AgentMesh {
   private async doneWakes(sid: string, lane: string): Promise<void> {
     const state = await this.store.state(sid);
     if (!this.planFinished(state, lane)) return;
-    for (const w of Object.values(state.wakes ?? {}).filter((x) => x.lane === lane && (!x.wait || x.auto))) await this.store.append(sid, FRIDAY, { type: "wake.cancelled", id: w.id }, { lane });
+    // Not one on an agent or a board task still at it: handing the work out was the last step of its plan, and what comes back is for it.
+    const going = (w: { on: { lane?: string; task?: string; thread?: string } }) =>
+      (!!w.on.lane && (runOf(state, w.on.lane).status === "running" || pendingFor(state, w.on.lane).length > 0)) || !!w.on.thread || !!state.board?.tasks.some((t) => t.id === w.on.task && t.status !== "done" && t.status !== "blocked" && t.status !== "cancelled");
+    for (const w of Object.values(state.wakes ?? {}).filter((x) => x.lane === lane && (!x.wait || x.auto) && !going(x))) await this.store.append(sid, FRIDAY, { type: "wake.cancelled", id: w.id }, { lane });
   }
 
   /**
    * A turn that ended waiting ("waiting on Codex", "I'll act when it finishes", "once their hashes arrive") without asking to be
    * woken: Friday sets the wake itself, on the agent it names, or a board task, or a time, so nobody has to come back and ask.
    * Not for one waiting on a person, ending on a question, or whose reports wake it anyway (the lead with tasks out, the board's
-   * poster), and backing off: ten minutes (or the time it named), then thirty, ninety, three times at most before a person writes to
-   * it again; and never again after a wake it answered without looking at anything.
+   * poster), and backing off: ten minutes (or the time it named), then thirty, ninety, then once a day until a person writes to it
+   * again; and never again after a wake it answered without looking at anything.
    */
   private async autoWake(sid: string, lane: string, now = Date.now()): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
@@ -2008,7 +2083,7 @@ export class AgentMesh {
     // "Next: nothing until a thread reports a stop": it has nothing to look at, and what it names wakes it when it comes.
     if (/\b(?:nothing|none)\b[^.;]{0,30}\b(?:until|for now|to do)\b/i.test(waitLine)) return;
     // On hold as a person said: waiting for them is the point, and theirs to end (held.ts).
-    if (heldByPerson(events, lane)) return;
+    if (heldByPerson(events, lane) || stoppedByPerson(events, lane)) return;
     // Waiting on a person is theirs to answer.
     if (waitsOnPerson(waitLine, Object.values(state.members ?? {}).map((m) => (m as { name?: string }).name ?? "").filter(Boolean))) return;
     // Woken by the last of these and it looked at nothing (no tool ran, in a turn of seconds): another wake only gets "still
@@ -2020,14 +2095,16 @@ export class AgentMesh {
     // the person's last word, a teammate working a night's tasks spent its five wakes on the first (Arun, 2026-10-28).
     const taskFrom = events.findLast((e) => (e.lane ?? MAIN_LANE) === lane && e.body.type === "instruction" && (e.actor.kind === "human" || e.body.mesh?.kind === "task" || !!e.body.mesh?.board))?.seq ?? 0;
     const tries = events.filter((e) => e.seq > taskFrom && e.ts > now - 86_400_000 && e.body.type === "wake.set" && e.body.auto && (e.lane ?? MAIN_LANE) === lane).length;
-    // Three at most, further apart each time (10, 30, 90 minutes), where it was five (10 to 120): the fourth and fifth, hours in,
-    // found nothing new in every session looked at.
-    if (tries >= 3) return;
+    // Three, further apart each time (10, 30, 90 minutes), where it was five (10 to 120): the fourth and fifth, hours in, found nothing new in
+    // every session looked at. After them once a day, or as what it waits on ends: with neither, it sat waiting for good and nobody was
+    // told (census 2026-12-25, 27). One that looks at nothing when woken ends it, above.
+    const daily = events.some((e) => e.seq > taskFrom && (e.lane ?? MAIN_LANE) === lane && e.body.type === "wake.set" && !!e.body.auto && (e.body.on.at ?? 0) - e.ts > DAY_MS / 2);
+    const slow = tries >= 3 || daily;
     const named = lanesOf(state).filter((l) => l !== lane && new RegExp(`\\b${escapeRe(laneName(state, l))}\\b`, "i").test(waitLine));
     const busy = named.filter((l) => runOf(state, l).status === "running" || pendingFor(state, l).length);
     const task = state.board?.tasks.find((t) => t.status !== "done" && t.status !== "cancelled" && (waitLine.includes(`"${t.id}"`) || waitLine.toLowerCase().includes(t.title.toLowerCase())));
     // One that sleeps (sleep.ts) is woken by what it waits for, or at the time it named: no guess at a time for the rest.
-    const mins = statedMinutes(waitLine) || (sleeps(state, lane) ? 0 : 10 * 3 ** tries);
+    const mins = slow ? DAY_MS / 60_000 : statedMinutes(waitLine) || (sleeps(state, lane) ? 0 : 10 * 3 ** tries);
     const on: { lane?: string; task?: string; at?: number } = mins ? { at: now + mins * 60_000 } : {};
     if (busy[0]) on.lane = busy[0];
     if (task) on.task = task.id;
@@ -2125,7 +2202,7 @@ export class AgentMesh {
     const not: string[] = [];
     for (const to of [...new Set(targets)]) {
       const r = await this.send(sid, lane, { to, text, kind: "tell", team });
-      if (r.ok) sent.push(`${r.toName}${r.held ? " (on hold until the person says: then)" : r.offline ? " (offline: when it is back)" : r.busy ? " (busy: at its next step)" : ""}`);
+      if (r.ok) sent.push(`${r.toName}${r.later ? " (held for a while, it will arrive)" : r.held ? " (on hold until the person says: then)" : r.offline ? " (offline: when it is back)" : r.busy ? " (busy: at its next step)" : ""}`);
       else not.push(`${laneName(state, to)}: ${r.error}`);
     }
     if (!sent.length) return { output: `Sent to nobody.\n${not.map((n) => `- ${n}`).join("\n")}`, isError: true };
@@ -2187,6 +2264,21 @@ export class AgentMesh {
       .join("\n\n");
   }
 
+  /** Why an agent working for `person` may not write to the agent on `id`; null when it may. */
+  private cantReach(state: SessionState, person: { id: string; name: string } | null, id: string): string | null {
+    const name = laneName(state, id);
+    const driver = driverOf(state, id);
+    const engine = state.engines[id];
+    if (laneOf(state, id)?.control.kind === "standing") return `${name} runs on its own triggers and takes no messages.`;
+    // A coding tool on someone's own plan takes their work alone (own-plan.ts): nobody else's agent may give it any.
+    if (ownPlan(engine) && engine.online !== false && engine.hostId !== person?.id)
+      return `${name} runs on ${engine.hostName}'s own ${engine.tool === "codex" ? "ChatGPT" : engine.tool === "claude" ? "Claude" : ""} plan, so it takes ${engine.hostName}'s work only: I can't message it. Carry on with your own work; don't wait for answers from it.`;
+    if (driver && driver.id !== person?.id) return `${name} is ${driver.name}'s to steer, so I can't message it. Ask ${driver.name} in chat.`;
+    if (person ? canDriveLane(state, person.id, id) || driver?.id === person.id : !engine) return null;
+    if (person) return `${person.name} can't steer ${name}, so I can't message it.`;
+    return `${name} is ${engine!.hostName}'s own coding tool, and no person started this run, so I can't message it.`;
+  }
+
   /** A message from the agent on `from` to another, as an instruction on that agent's lane. */
   async send(sid: string, from: string, req: { to: string; text: string; kind: "tell" | "ask" | "task"; board?: string; review?: boolean; system?: boolean; /** The board's own messages name their lane exactly. */ toLane?: string; carriedFrom?: string; team?: string; /** Stops the turn under way, the next one carrying it, as a person's ⌘↵ does (a lead redirecting a teammate). */ interrupt?: boolean }): Promise<Sent> {
     const text = req.text.trim();
@@ -2199,19 +2291,7 @@ export class AgentMesh {
     const { person, hop } = req.system && req.board && state.board?.by ? { person: state.board.by, hop: behindLane.hop } : behindLane;
     // Whom it may reach: what the person behind it could steer, as for a handoff. With nobody behind it, only an agent nobody
     // steers and nobody's own coding tool.
-    const refusal = (id: string): string | null => {
-      const name = laneName(state, id);
-      const driver = driverOf(state, id);
-      const engine = state.engines[id];
-      if (laneOf(state, id)?.control.kind === "standing") return `${name} runs on its own triggers and takes no messages.`;
-      // A coding tool on someone's own plan takes their work alone (own-plan.ts): nobody else's agent may give it any.
-      if (ownPlan(engine) && engine.online !== false && engine.hostId !== person?.id)
-        return `${name} runs on ${engine.hostName}'s own ${engine.tool === "codex" ? "ChatGPT" : engine.tool === "claude" ? "Claude" : ""} plan, so it takes ${engine.hostName}'s work only: I can't message it. Carry on with your own work; don't wait for answers from it.`;
-      if (driver && driver.id !== person?.id) return `${name} is ${driver.name}'s to steer, so I can't message it. Ask ${driver.name} in chat.`;
-      if (person ? canDriveLane(state, person.id, id) || driver?.id === person.id : !engine) return null;
-      if (person) return `${person.name} can't steer ${name}, so I can't message it.`;
-      return `${name} is ${engine!.hostName}'s own coding tool, and no person started this run, so I can't message it.`;
-    };
+    const refusal = (id: string) => this.cantReach(state, person, id);
     // The board itself may send to the lane that posted it: with nobody else free, the poster reviews the work, and its brief
     // comes "from" that same lane. An agent can't message itself, so only the board's own messages get this.
     const self = req.system && req.toLane === from;
@@ -2243,45 +2323,51 @@ export class AgentMesh {
     // turned away, it was lost in the night (Arun, 2026-10-28: "we need to ensure teams can work basically while you are away").
     let queues = false;
     queues = !!state.options.team;
-    if (out && runOf(state, to).status !== "running" && !queues) {
-      const free = freeAgents(state, events, [from, to]);
-      return { ok: false, error: `${toName} is ${outOfUsage(state, out, Date.now())}, so it can't take this until then.${free.length ? ` Free now: ${free.map((n) => `"${n}"`).join(", ")}.` : " No other agent is free right now; carry on yourself, or say what you need from the people here."}` };
-    }
+    const now = Date.now();
+    const free = out && runOf(state, to).status !== "running" && !queues ? freeAgents(state, events, [from, to]) : null;
+    // A question or a task goes to who can take it now, said here; word for this one agent, or anything with nobody else free, waits
+    // for its limit to lift.
+    if (free?.length && req.kind !== "tell") return { ok: false, error: `${toName} is ${outOfUsage(state, out!, now)}, so it can't take this until then. Free now: ${free.map((n) => `"${n}"`).join(", ")}.` };
+    /** What holds this message back for now, if anything: the first that does. */
+    let hold: { why: HoldWhy; until: number; extra?: string } | null = free ? { why: "limit", until: out!.until ?? now + 3_600_000, extra: `It is ${outOfUsage(state, out!, now)}.` } : null;
 
     // An ack alone isn't sent: nothing in it to act on, and every one is a card in the feed. A question or a task always goes.
     if (!req.system && req.kind === "tell" && onlyAcknowledges(text)) {
       return { ok: false, error: `That only acknowledges ${toName}, so Friday didn't send it: nothing in it for ${toName} to act on. Carry on with the work; message again when there's something to say.` };
     }
-    // A loop guard turns away this one message and nothing more: agent talk itself is never paused, so every agent stays
-    // reachable (Arun, 2026-10-20: "do not pause agent to agent talking too ever").
-    if (!req.system && hop + 1 > MAX_HOPS) {
-      return { ok: false, error: `This would be the ${hop + 1}th agent in a row woken by another agent's message, so Friday didn't send it. Finish what you can, and say what you needed from ${toName}.` };
-    }
+    // A loop guard holds this one message a while and nothing more: agent talk itself is never paused, so every agent stays
+    // reachable (Arun, 2026-10-20: "do not pause agent to agent talking too ever"), and what one wrote is never lost.
+    if (!req.system && hop + 1 > MAX_HOPS) hold ??= { why: "chain", until: now + idleHold(events) };
     const leads = state.lead === from || state.lead === to;
     // A team has no cap on how much its agents talk, only on two going round in circles: the same pair back and forth with no
     // work done in between, or the same message again. That one pair is stopped, and the lead told (Arun, 2026-10-28).
     if (state.options.team && !req.system) {
       const loop = loopBetween(events, from, to, text);
+      // The very words it has already: nothing to hold.
+      if (loop && /^the same message/.test(loop)) return { ok: false, error: `${toName} already has this message from you, and nothing has been done since, so Friday didn't send it twice. Do the work itself now, or settle it in your reply.` };
       if (loop) {
-        await this.tellLeadOf(sid, [from, to], `${laneName(state, from)} and ${toName} are going round in circles (${loop}), so Friday stopped the message. Settle it between them, or decide for them.`);
-        return { ok: false, error: `You and ${toName} have been going round in circles (${loop}), so Friday didn't send this one, and told the lead. Do the work itself now, or settle it in your reply.` };
+        await this.tellLeadOf(sid, [from, to], `${laneName(state, from)} and ${toName} are going round in circles (${loop}), so Friday is holding their messages for a while. Settle it between them, or decide for them.`);
+        hold ??= { why: "loop", until: now + idleHold(events), extra: "Do the work itself now." };
       }
     }
+    // Reading goes on longer than talk alone, and comes to an end too: nobody here changed anything for a long row of them.
+    if (!req.system && !hold && readsOnly(events, from, to)) hold = { why: "reading", until: now + readHold(events, [from, to]) };
     // The board handing out its own tasks isn't an agent chatting: no cap on how many it hands out.
     let pair = req.system ? 0 : exchangesBetween(events, from, to, Date.now() - PAIR_WINDOW_MS);
     if (state.options.team) pair = 0;
     if (pair >= (leads ? LEAD_PAIR : MAX_PAIR)) {
-      return { ok: false, error: `You and ${toName} have sent each other ${pair} messages in the last 20 minutes, so Friday didn't send this one. Settle it yourself, or say what you need from the people here.` };
+      const times = events.filter((e) => e.ts >= now - PAIR_WINDOW_MS && exchangesBetween([e], from, to, 0) > 0).map((e) => e.ts);
+      hold ??= { why: "pair", until: roomAt(times, leads ? LEAD_PAIR : MAX_PAIR, PAIR_WINDOW_MS) };
     }
     const since = runOf(state, from).sinceSeq;
     // A message to the team counts once, however many agents it went to.
-    const sentThisRun = new Set(events.flatMap((e) => (e.seq > since && e.body.type === "instruction" && e.body.mesh?.fromLane === from && e.body.mesh.kind !== "reply" ? [e.body.mesh.team ?? e.body.mesh.id] : [])));
+    const sentThisRun = new Set(events.flatMap((e) => (e.seq > since && (e.body.type === "instruction" || e.body.type === "mesh.held") && e.body.mesh?.fromLane === from && e.body.mesh.kind !== "reply" ? [e.body.mesh.team ?? e.body.mesh.id] : [])));
     const thisRun = sentThisRun.size;
-    if (!req.system && !(req.team && sentThisRun.has(req.team)) && thisRun >= (state.lead === from ? LEAD_PER_RUN : MAX_PER_RUN)) return { ok: false, error: `This run has already sent ${thisRun} messages to other agents. Finish your own work, or ask a person.` };
-    // Two agents each waiting on the other would both hang until their waits ran out.
-    if (req.kind !== "tell" && waitsOn(state, to, from)) {
+    if (!req.system && !(req.team && sentThisRun.has(req.team)) && thisRun >= (state.lead === from ? LEAD_PER_RUN : MAX_PER_RUN)) hold ??= { why: "run", until: now + RUN_HOLD_MS };
+    // Two agents each waiting on the other would both hang until their waits ran out: this question goes once the other is answered.
+    if (req.kind === "ask" && waitsOn(state, to, from)) {
       const theirs = Object.values(meshOf(state).asks).find((a) => a.fromLane === to && a.toLane === from && !a.reply);
-      return { ok: false, error: `${toName} is waiting on ${theirs ? `your answer to its question (id ${theirs.id})` : "an answer that comes back to you"}, so it can't answer you until you finish. Answer it first with reply_to_agent, or tell it with message_agent.` };
+      hold ??= { why: "answer", until: now + ANSWER_HOLD_MS, extra: `${toName} is waiting on ${theirs ? `your answer to its question (id ${theirs.id})` : "an answer that comes back to you"}, so it can't answer you until you finish. Answer it first with reply_to_agent.` };
     }
 
     const id = randomBytes(5).toString("hex");
@@ -2295,11 +2381,23 @@ export class AgentMesh {
     const mesh: MeshNote = { id, kind: req.kind, fromLane: from, fromName: boardSays ? "The board" : laneName(state, from), toName, hop: req.system ? 1 : hop + 1, by: person, ...(req.board ? { board: req.board } : {}), ...(req.review ? { review: true } : {}), ...(req.carriedFrom ? { carriedFrom: req.carriedFrom } : {}), ...(req.team ? { team: req.team } : {}) };
     // A board task's title alone, so the page shows it without the brief (Board task "t1": …).
     if (req.board) mesh.title = state.board?.tasks.find((t) => t.id === req.board)?.title;
+    if (hold) {
+      // Kept in the log with why, and handed over by releaseHeld. The same words already waiting aren't kept twice.
+      const had = alreadyHeld(state.heldTalk, to, { lane: from }, text);
+      if (!had) {
+        const kept = await this.store.append(sid, agentActor(mesh.fromName), { type: "mesh.held", id, why: hold.why, until: hold.until, text, mesh: { ...mesh, sentAt: now } }, { lane: to });
+        if (!kept.ok) return { ok: false, error: `The message couldn't be kept for ${toName}. Try again.` };
+      }
+      return { ok: true, id: had?.id ?? id, to, toName, busy: false, offline: false, held: false, later: heldText(toName, hold.why, hold.extra) };
+    }
     // Whether it is on hold, read before this message is logged: the store's events are its live list, so once another read
     // catches up, this message is in `events` too, and a lead's message reads as lifting the hold it only queued behind.
     const held = heldByPerson(events, to);
     const sent = await this.store.append(sid, agentActor(mesh.fromName), { type: "instruction", text, interrupt: !!req.interrupt, mesh }, { lane: to, expectDriver: driverOf(state, to)?.id ?? "" });
     if (!sent.ok) return { ok: false, error: `${toName} changed hands just now, so the message wasn't sent. Try again.` };
+    // The same words were waiting: they have just arrived, so the held ones don't come too.
+    const twin = alreadyHeld(state.heldTalk, to, { lane: from }, text);
+    if (twin) await this.store.append(sid, FRIDAY, { type: "mesh.released", ids: [twin.id] }, { lane: to });
     void this.bus.wake(sid, to);
     const engine = state.engines[to];
     // On hold as a person said: it waits in its queue and doesn't start a turn (held.ts runnableQueue), and the sender is told.
@@ -2310,6 +2408,7 @@ export class AgentMesh {
   async ask(sid: string, from: string, req: { to: string; question: string }, wait: number, signal?: AbortSignal): Promise<MeshResult> {
     const r = await this.send(sid, from, { to: req.to, text: req.question, kind: "ask" });
     if (!r.ok) return { output: r.error, isError: true };
+    if (r.later) return { output: `${r.later} Its answer reaches you as a message. Carry on with what you can do without it.` };
     if (r.offline) {
       await this.unwait(sid, from, r.id);
       return { output: `${r.toName} is offline, so it answers when it is back; the answer reaches you then as a message. Carry on with what you can do without it.` };
@@ -2357,7 +2456,7 @@ export class AgentMesh {
     if (!r.ok) return { output: r.error, isError: true };
     const name = laneName(await this.store.state(sid), lane);
     // Subscribed before it is logged as asked, so an answer that comes at once isn't missed.
-    const got = this.waitPeer(sid, lane, id, r.held ? 0 : wait, signal);
+    const got = this.waitPeer(sid, lane, id, r.held || r.later ? 0 : wait, signal);
     await this.store.append(sid, agentActor(name), { type: "peer.sent", to: { sid: r.sid, title: r.title, lane: r.lane, name: r.name }, text: r.text, held: r.held, ask: id }, { lane });
     const answer = await got;
     if (answer !== null) return { output: `${r.name} in "${r.title}" answered:\n\n${capBack(answer)}` };
@@ -2365,6 +2464,7 @@ export class AgentMesh {
     const before = stop.ok ? stop.seq : Infinity;
     const late = (await this.store.events(sid)).find((e) => e.body.type === "peer.answer" && e.body.re === id && e.seq < before);
     if (late?.body.type === "peer.answer") return { output: `${r.name} in "${r.title}" answered:\n\n${capBack(late.body.text)}` };
+    if (r.later) return { output: `${r.later} Its answer reaches you as a message. Carry on with what you can do without it.` };
     if (r.held) return { output: `Asked ${r.name} in "${r.title}". The person you work for can't steer that agent, so the question waits there until someone who can lets it through; its answer reaches you as a message then. Carry on with your own work.` };
     return { output: `${r.name} in "${r.title}" hasn't answered yet. Its answer reaches you as a message when it comes. Carry on with what you can do without it.` };
   }
@@ -2421,46 +2521,351 @@ export class AgentMesh {
    * one of the two hands it over: the waiter checks for an answer logged before it stopped waiting, and this for a stop logged before
    * the answer (as deliver does for asks inside a session).
    */
-  private async answerPeer(sid: string, lane: string, ask: PeerNote, text: string): Promise<boolean> {
-    const said = cut(text.trim());
+  private async answerPeer(sid: string, lane: string, ask: PeerNote, text: string, quiet = false): Promise<boolean> {
+    let said = cut(text.trim());
     if (!ask.ask || !said) return false;
-    const me = await this.store.state(sid).catch(() => null);
-    if (!me || !(await this.store.state(ask.fromSid).catch(() => null))) return false;
-    const from = { sid, title: me.title, lane, name: laneName(me, lane) };
-    const r = await this.store.append(ask.fromSid, agentActor(from.name), { type: "peer.answer", re: ask.ask, from, text: said }, { lane: ask.fromLane });
+    const [me, asker] = await Promise.all([this.store.state(sid).catch(() => null), this.store.state(ask.fromSid).catch(() => null)]);
+    if (!me || !asker) return false;
+    // Read by everyone in the asking session: when some of them aren't in this one, its words and its title stay here (as tellGiver).
+    const title = within(me, asker) ? me.title : "another session";
+    if (title !== me.title) said = `${laneName(me, lane)} has answered. What it said stays in its own session, since not everyone here is in it.`;
+    const from = { sid, title, lane, name: laneName(me, lane) };
+    // Logged there already, by a Friday that closed before it said so here: not logged twice, only told if it wasn't.
+    const had = (await this.store.events(ask.fromSid)).find((e) => e.body.type === "peer.answer" && e.body.re === ask.ask);
+    const r = had ? { ok: true as const, seq: had.seq } : await this.store.append(ask.fromSid, agentActor(from.name), { type: "peer.answer", re: ask.ask, from, text: said }, { lane: ask.fromLane });
     if (!r.ok) return false;
     const [now, events] = await Promise.all([this.store.state(ask.fromSid), this.store.events(ask.fromSid)]);
+    if (events.some((e) => (e.body.type === "instruction" || e.body.type === "mesh.held") && e.body.peer?.re === ask.ask)) return true;
     const asked = events.find((e) => e.body.type === "peer.sent" && e.body.ask === ask.ask);
     const stopped = events.some((e) => e.body.type === "peer.unwaited" && e.body.re === ask.ask && e.seq < r.seq);
     const run = runOf(now, ask.fromLane);
     if (!stopped && !!asked && run.status === "running" && run.sinceSeq <= asked.seq) return true;
-    const note: PeerNote = { fromSid: sid, fromTitle: me.title, fromLane: lane, fromName: from.name, by: { id: me.ownerId, name: me.members[me.ownerId]?.name ?? "" }, re: ask.ask, ...(ask.hop ? { hop: ask.hop + 1 } : {}) };
+    const note: PeerNote = { fromSid: sid, fromTitle: title, fromLane: lane, fromName: from.name, by: { id: me.ownerId, name: me.members[me.ownerId]?.name ?? "" }, re: ask.ask, ...(ask.hop ? { hop: ask.hop + 1 } : {}), looked: looked(await this.store.events(sid)).depth(lane) + 1 };
     // No longer waiting: a message to whoever drives that thread now, the asker's lane unless its tool was switched since (leadOf).
     const to = leadOf(now, ask.fromLane);
+    if (quiet) return (await this.tellLater(ask.fromSid, to, from.name, said, { peer: note })).ok;
     await this.store.append(ask.fromSid, agentActor(from.name), { type: "instruction", text: said, interrupt: false, peer: note }, { lane: to });
     void this.bus.wake(ask.fromSid, to);
     return true;
   }
 
-  /** At the end of a turn, the questions other threads asked it (ask_session) get what it said last as their answer. */
-  private async answerPeerAsks(sid: string, lane: string): Promise<void> {
+  /**
+   * At the end of a turn, the questions other threads asked it (ask_session) get what it said last as their answer; at a Stop, that it
+   * was stopped, and `gone`, that its agent left: the asker waited for good on a turn with no end. `before`: only a turn that ended
+   * by then (sweepTalk).
+   */
+  private async answerPeerAsks(sid: string, lane: string, o: { gone?: string; before?: number } = {}): Promise<void> {
     if (!this.peers) return;
-    const events = await this.store.events(sid);
-    const end = events.findLast((e) => e.body.type === "run.ended" && (e.lane ?? MAIN_LANE) === lane);
-    if (end?.body.type !== "run.ended" || end.body.outcome === "waiting") return;
+    const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
+    const end = events.findLast((e) => (e.lane ?? MAIN_LANE) === lane && ["run.started", "run.resume", "run.ended", "run.pause", "run.cancel"].includes(e.body.type));
+    const ended = end?.body.type === "run.pause" || end?.body.type === "run.cancel" || (end?.body.type === "run.ended" && end.body.outcome !== "waiting" && !end.body.cut) ? end : undefined;
+    // Stopped by a person while it waited to try again: over by that, not by its error.
+    const over = ended?.body.type === "run.ended" && ended.body.outcome === "error" ? (standingStop(events, lane) ?? ended) : ended;
+    if (!o.gone && (!over || (o.before && over.ts > o.before))) return;
     const answered = new Set(events.flatMap((e) => (e.body.type === "peer.answer" && (e.lane ?? MAIN_LANE) === lane ? [e.body.re] : [])));
+    const queued = new Set(pendingFor(state, lane));
+    const name = laneName(state, lane);
     for (const e of events) {
       const p = e.body.type === "instruction" ? e.body.peer : undefined;
-      if (!p?.ask || (e.lane ?? MAIN_LANE) !== lane || answered.has(p.ask) || e.seq > end.seq) continue;
+      if (!p?.ask || (e.lane ?? MAIN_LANE) !== lane || answered.has(p.ask)) continue;
       const got = events.find((x) => x.body.type === "instructions.delivered" && (x.lane ?? MAIN_LANE) === lane && x.body.seqs.includes(e.seq));
-      if (!got || got.seq > end.seq) continue;
-      const said = answerFrom(events, lane, got.seq, end.seq);
-      const name = laneName(await this.store.state(sid), lane);
-      const text = said || (end.body.outcome === "error" ? `${name} stopped with an error before answering: ${clip(end.body.error ?? "", 400)}` : `${name} finished without saying anything.`);
-      if (!(await this.answerPeer(sid, lane, p, text))) continue;
+      let text = o.gone ?? "";
+      if (!text) {
+        if (!over || e.seq > over.seq || queued.has(e.seq) || (got && got.seq > over.seq)) continue;
+        // Never read and no longer queued: its queue was cancelled, or a person took the question back.
+        if (comesBack(state, events, lane, over, { within: SOON_MS })) continue;
+        const said = got ? reportOf(events, lane, got, over.seq).text : "";
+        const how = !got ? `The question was taken back before ${name} got to it.` : over.body.type !== "run.ended" ? `${over.actor.name} stopped ${name} before it finished.${endedByPerson(over) ? ` ${LEAVE_STOPPED}` : ""}` : over.body.outcome === "error" ? `${name} stopped with an error before answering: ${clip(over.body.error ?? "", 400)}` : `${name} finished without saying anything.`;
+        text = said ? (over.body.type === "run.ended" ? said : `${said}\n\n(${how})`) : how;
+      }
+      if (!(await this.answerPeer(sid, lane, p, text, !o.gone && endedByPerson(over)))) continue;
       // Said here too, so it is answered once: the next turn's end doesn't send it again.
       await this.store.append(sid, FRIDAY, { type: "peer.answer", re: p.ask, from: { sid: p.fromSid, title: p.fromTitle, lane: p.fromLane, name: p.fromName }, text: cut(text) }, { lane });
     }
+  }
+
+  // ── messages a guard held, and work whose giver wasn't told ──────────────
+
+  /** Whether what held `h` back is over. `woke`: its agent just started a turn for something else, so it may as well read this in it. */
+  private letGo(state: SessionState, events: SessionEvent[], h: HeldMessage, limited: ReadonlyMap<string, unknown>, now: number, woke: boolean): boolean {
+    // Its agent has left: back to its sender now.
+    if (h.lane !== MAIN_LANE && !lanesOf(state).includes(h.lane)) return true;
+    if (this.clearedBy(events, h)) return true;
+    // Word of a person's Stop, and anything for an agent a person stopped or put on hold: read when it next runs, by their doing.
+    if (!woke && (h.why === "stopped" || (runOf(state, h.lane).status !== "running" && (stoppedByPerson(events, h.lane) || heldByPerson(events, h.lane))))) return false;
+    // Out of usage, whatever held it: it would only wake to fail. A crew's own queue waits for that by itself (hub.ts).
+    if (limited.has(h.lane) && runOf(state, h.lane).status !== "running" && !state.options.team) return false;
+    if (h.why === "limit" || woke || now >= h.until) return true;
+    if (h.why === "answer" && h.mesh) return !waitsOn(state, h.lane, h.mesh.fromLane);
+    return h.why === "run" && !!h.mesh && runOf(state, h.mesh.fromLane).status !== "running";
+  }
+
+  /** The cancel that cleared this held message with its agent's queue. */
+  private clearedBy = (events: readonly SessionEvent[], h: HeldMessage): SessionEvent | undefined =>
+    h.why === "stopped" ? undefined : events.findLast((e) => e.seq > h.seq && e.body.type === "run.cancel" && (e.lane ?? MAIN_LANE) === h.lane);
+
+  /** Friday's word to an agent about work a person stopped, from outside the mesh (group-wire.ts). */
+  async later(sid: string, lane: string, text: string): Promise<boolean> {
+    return (await this.store.append(sid, agentActor("Friday"), this.noteLater(await this.store.state(sid), lane, text), { lane })).ok;
+  }
+  /** Friday's word to an agent, kept until it next runs, whoever starts it. */
+  private noteLater(state: SessionState, lane: string, text: string): Extract<EventBody, { type: "mesh.held" }> {
+    return { type: "mesh.held", id: randomBytes(5).toString("hex"), why: "stopped", until: 0, text, mesh: { id: randomBytes(5).toString("hex"), kind: "tell", fromLane: lane, fromName: "Friday", toName: laneName(state, lane), hop: 1, by: null } };
+  }
+  /** The same for a report or an answer about work a person stopped: whoever gave it out isn't woken for it (2026-12-24 review: woken, it handed the work out again). */
+  private tellLater(sid: string, lane: string, name: string, text: string, note: { mesh: MeshNote } | { peer: PeerNote }) {
+    return this.store.append(sid, agentActor(name), { type: "mesh.held", id: randomBytes(5).toString("hex"), why: "stopped", until: 0, text, ...note }, { lane });
+  }
+
+  /**
+   * Hand over the messages a guard held back (held-messages.ts) whose reason is over: all of them for one agent at once, so it is
+   * woken once. Each sender's are written together with their release, so a restart neither loses nor repeats one.
+   */
+  async releaseHeld(sid: string, o: { now?: number; woke?: string; room?: StartRoom } = {}): Promise<void> {
+    if (!Object.keys((await this.store.state(sid)).heldTalk ?? {}).length) return;
+    return this.settlingIn(sid, async () => {
+      const now = o.now ?? Date.now();
+      const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
+      const limited = limitedLanes(state, events, now);
+      const due = Object.values(state.heldTalk ?? {}).filter((h) => this.letGo(state, events, h, limited, now, h.lane === o.woke)).sort((a, b) => a.seq - b.seq);
+      const wake = new Set<string>();
+      for (const h of due) {
+        // No room to start its agent in this look: it goes in the next (start-room.ts).
+        if (!this.clearedBy(events, h) && o.room && !o.room.may(sid, h.lane, runOf(state, h.lane).status === "running")) continue;
+        // Another server may be handing it over too: one of them does.
+        const claim = `${this.store.prefix}{${sid}}:held:${h.id}`;
+        if (this.store.redis && !(await this.store.redis.set(claim, "1", "PX", 60_000, "NX").catch(() => "OK"))) continue;
+        // To whoever drives a thread now, when its tool was switched while this waited.
+        const to = codeThread(state) && state.driverLane !== undefined ? leadOf(state, h.lane) : h.lane;
+        const from = h.mesh ?? h.peer!;
+        const cleared = this.clearedBy(events, h);
+        const gone = to !== MAIN_LANE && !lanesOf(state).includes(to) ? `${h.mesh?.toName ?? "that agent"} is no longer there` : cleared ? `${cleared.actor.name} cancelled ${laneName(state, h.lane)}'s work and what waited for it` : h.mesh && h.why !== "stopped" ? this.cantReach(state, h.mesh.by, to) : null;
+        const sent = gone
+          ? await this.returnHeld(sid, h, gone, endedByPerson(cleared))
+          : h.peer && !canDriveLane(state, h.peer.by.id, to)
+            ? // Someone else steers it now: it waits for them, as one sent now would (peers.ts).
+              await this.store.appendAll(sid, agentActor(from.fromName), [{ type: "peer.held", id: h.id, from: h.peer, text: h.text }, { type: "mesh.released", ids: [h.id] }], { lane: to })
+            : await this.store.appendAll(
+                sid,
+                agentActor(from.fromName),
+                [
+                  { type: "instruction", text: h.text, interrupt: false, ...(h.mesh ? { mesh: h.mesh } : { peer: h.peer! }) },
+                  // Nobody waits in their turn for a question that was held: its answer goes back as a message.
+                  ...(h.mesh && h.mesh.kind !== "tell" ? [{ type: "mesh.unwaited" as const, id: h.mesh.id }] : []),
+                  { type: "mesh.released", ids: [h.id] },
+                ],
+                { lane: to },
+              );
+        if (sent.ok && !gone) wake.add(to);
+        if (!sent.ok) void this.store.redis?.del(claim).catch(() => {});
+      }
+      for (const lane of wake) void this.bus.wake(sid, lane);
+    });
+  }
+
+  /** A held message that can't be handed over any more: its sender is told so, with its words, rather than left thinking it arrived. */
+  private async returnHeld(sid: string, h: HeldMessage, why: string, quiet = false): Promise<{ ok: boolean }> {
+    // Friday's own word for an agent that has left: nobody wrote it.
+    if (h.why === "stopped") return this.store.append(sid, FRIDAY, { type: "mesh.released", ids: [h.id], gone: true }, { lane: h.lane });
+    const at = h.peer ? h.peer.fromSid : sid;
+    const from = h.peer ?? h.mesh!;
+    const there = await this.store.state(at).catch(() => null);
+    const lane = there && (from.fromLane === MAIN_LANE || lanesOf(there).includes(from.fromLane)) ? from.fromLane : there && codeThread(there) ? leadOf(there, MAIN_LANE) : null;
+    const text = `[Friday] Your message ${h.mesh ? `to ${h.mesh.toName} ` : ""}was held a while and couldn't be delivered: ${why.replace(/\.$/, "")}.${quiet ? ` ${LEAVE_STOPPED}` : ""} It said:\n\n${clip(h.text, 1200)}`;
+    if (there && lane && !(await this.store.events(at)).some((e) => (e.lane ?? MAIN_LANE) === lane && (e.body.type === "instruction" || e.body.type === "mesh.held") && e.body.text === text)) {
+      const told = await this.store.append(at, agentActor("Friday"), quiet ? this.noteLater(there, lane, text) : { type: "instruction", text, interrupt: false, hop: 1 }, { lane });
+      if (!told.ok) return told;
+      if (!quiet) void this.bus.wake(at, lane);
+    }
+    return this.store.append(sid, FRIDAY, { type: "mesh.released", ids: [h.id], gone: true }, { lane: h.lane });
+  }
+
+  /**
+   * Work given with a message that is over, whose giver sits idle and hasn't heard (handed-work.ts): told once, with what the agent
+   * said last and what the record shows it did. Looked at as a turn ends on either side (`lane`), and now and then for what a closed
+   * app missed. Only a giver that looked for word back: it leads the room, asked for it, or ended its turn waiting; and always when the
+   * work stopped on an error, since nobody else would know.
+   */
+  private async tellGivers(sid: string, lane?: string, now = Date.now(), room?: StartRoom): Promise<boolean> {
+    return this.reportingIn(sid, async () => {
+      const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
+      let open = false;
+      for (const t of handedTells(state, events, now)) {
+        const { mesh, peer } = t.ev.body;
+        if (lane && !t.lanes.includes(lane) && mesh?.fromLane !== lane) continue;
+        if (t.open) {
+          open = true;
+          continue;
+        }
+        // A thread this one started hears of its end from the group's own watch (group-run.ts).
+        if (!t.end || (peer && state.options.parent === peer.fromSid)) continue;
+        if (!lane && now - t.end.ts < SETTLE_MS) {
+          open = true;
+          continue;
+        }
+        const at = peer ? peer.fromSid : sid;
+        const [giver, log] = peer ? await Promise.all([this.store.state(at).catch(() => null), this.store.events(at).catch(() => [] as SessionEvent[])]) : [state, events];
+        if (!giver) continue;
+        const said = await this.giverWaits(giver, log, t, peer ? sid : null, state.title);
+        if (said === "busy") open = true;
+        if (said !== true) continue;
+        if (room && !endedByPerson(t.end) && !room.may(at, this.giverLane(giver, t)!, false)) {
+          open = true;
+          continue;
+        }
+        await this.tellGiver(sid, state, events, t, giver, log);
+      }
+      return open;
+    });
+  }
+
+  /** The lane in the giver's session that a word about `t` goes to; null when nobody is there to hear it. */
+  private giverLane(giver: SessionState, t: HandedTell): string | null {
+    const from = (t.ev.body.mesh ?? t.ev.body.peer)!.fromLane;
+    if (t.ev.body.peer && codeThread(giver)) return leadOf(giver, from);
+    if (giver.options.team && from === MAIN_LANE) return null;
+    return from === MAIN_LANE || lanesOf(giver).includes(from) ? from : null;
+  }
+
+  /** Whether the giver is idle, was never told, and looked for word: true. "busy": it is mid-turn, so its end asks again. With messages waiting it is told too, and reads them together. */
+  private async giverWaits(giver: SessionState, log: SessionEvent[], t: HandedTell, workerSid: string | null, title: string): Promise<boolean | "busy"> {
+    const lane = this.giverLane(giver, t);
+    if (!lane || heardBack(log, lane, t, workerSid, title) || (!workerSid && reportsAnyway(giver, lane, t))) return false;
+    if (stoppedByPerson(log, lane) && !endedByPerson(t.end)) return false;
+    if (runOf(giver, lane).status === "running" || runOf(giver, lane).status === "waiting_for_human") return "busy";
+    const end = log.findLast((e) => (e.lane ?? MAIN_LANE) === lane && e.body.type === "run.ended");
+    const start = end && log.findLast((e) => e.seq < end.seq && e.body.type === "run.started" && (e.lane ?? MAIN_LANE) === lane);
+    const words = start ? answerFrom(log, lane, start.seq, end!.seq) : "";
+    const line = waitingOn(words) || putOff(words);
+    const people = Object.values(giver.members ?? {}).map((m) => (m as { name?: string }).name ?? "").filter(Boolean);
+    const waits = !!line && !waitsOnPerson(line, people);
+    // It has had a turn since the work ended, and word was never sent: it asked for word, or its words still wait on this very agent.
+    const over = t.end!.ts;
+    if (start && (workerSid ? start.ts > over : start.seq > t.end!.seq)) return (t.worked && asksBack(t.ev.body.text)) || (waits && !!t.ev.body.mesh && line.toLowerCase().includes(t.ev.body.mesh.toName.toLowerCase()));
+    if (t.end!.body.type === "run.ended" && t.end!.body.outcome === "error") return true;
+    if (waits) return true;
+    if (!t.worked) return false;
+    return asksBack(t.ev.body.text) || (!workerSid && giver.lead === lane && !t.ev.body.mesh?.team);
+  }
+
+  private async tellGiver(sid: string, state: SessionState, events: SessionEvent[], t: HandedTell, giver: SessionState, log: SessionEvent[]): Promise<void> {
+    const { mesh, peer } = t.ev.body;
+    const lane = this.giverLane(giver, t)!;
+    const end = t.end!;
+    const name = laneOf(state, t.lane) || t.lane === MAIN_LANE ? laneName(state, t.lane) : (mesh?.toName ?? "The agent");
+    const got = t.got ?? t.ev;
+    const words = clip(capBack(reportOf(events, t.lane, got, end.seq).text), MAX_TEXT);
+    const how =
+      end.body.type === "lane.removed"
+        ? `${name} was removed before it finished.`
+        : !t.got
+          ? `${end.actor.name} cleared ${name}'s queue before it got to your message.${endedByPerson(end) ? ` ${LEAVE_STOPPED}` : ""}`
+          : end.body.type !== "run.ended"
+            ? `${end.actor.name} stopped ${name} before it finished.${endedByPerson(end) ? ` ${LEAVE_STOPPED}` : ""}`
+            : end.body.outcome === "error"
+              ? `${name} stopped with an error before it finished: ${clip(end.body.error ?? "", 400)}`
+              : "";
+    const facts = t.got ? factsOf(state, events, t.lane, got, end) : "";
+    // Read by everyone in the giver's session: when some of them aren't in this one, its words and its title stay here (peers.ts).
+    const open = !peer || within(state, giver);
+    const text = !open ? `${name} ${how ? "stopped before it finished" : "finished its turn"}. What it said stays in its own session, since not everyone here is in it.` : [words, how, facts].filter(Boolean).join("\n\n") || `${name} finished without saying anything.`;
+    // Counted on when nothing was done, as any message is: two agents that only answer each other don't start afresh each time.
+    const hop = t.worked ? 1 : ((mesh ?? peer)!.hop ?? 0) + 1;
+    const note = mesh
+      ? { mesh: { id: randomBytes(5).toString("hex"), kind: "reply", after: true, re: t.key, fromLane: t.lane, fromName: name, toName: laneName(giver, lane), hop, by: mesh.by } satisfies MeshNote }
+      : { peer: { fromSid: sid, fromTitle: open ? state.title : "another session", fromLane: t.lane, fromName: name, by: { id: state.ownerId, name: state.members[state.ownerId]?.name ?? "" }, after: t.key, hop, looked: looked(events).depth(t.lane) + 1 } satisfies PeerNote };
+    const at = peer ? peer.fromSid : sid;
+    if (endedByPerson(end)) return void (await this.tellLater(at, lane, name, text, note));
+    // Out of usage, it would only wake to fail; a crew's own queue waits for that by itself (hub.ts).
+    const out = giver.options.team ? undefined : limitedLanes(giver, log, Date.now()).get(lane);
+    if (hop > MAX_HOPS || out) {
+      const same = Object.values(giver.heldTalk ?? {}).some((h) => (h.mesh?.re ?? h.peer?.after) === t.key);
+      if (!same) await this.store.append(at, agentActor(name), { type: "mesh.held", id: randomBytes(5).toString("hex"), why: out ? "limit" : "chain", until: out?.until ?? Date.now() + idleHold(log), text, ...note }, { lane });
+      return;
+    }
+    const sent = await this.store.append(at, agentActor(name), { type: "instruction", text, interrupt: false, ...note }, { lane });
+    if (sent.ok) void this.bus.wake(at, lane);
+  }
+
+  /** Questions and tasks whose turn is over and that were never answered, or answered and never told: what a turn's end does, done now. */
+  private async settleAsks(sid: string, now: number, room?: StartRoom): Promise<boolean> {
+    const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
+    const log = talkIndex(events);
+    const at = (seq: number) => log.at(seq) ?? now;
+    const ended = new Set<string>();
+    /** Finished tasks whose report may not have reached who gave them, by that agent. */
+    const reported = new Map<string, MeshAsk[]>();
+    let left = false;
+    const may = (lane: string) => !room || room.may(sid, lane, runOf(state, lane).status === "running") || !(left = true);
+    for (const a of Object.values(meshOf(state).asks)) {
+      if (now - at(a.reply?.seq ?? a.seq) < SETTLE_MS) continue;
+      if (!a.reply) {
+        if (a.toLane !== MAIN_LANE && !lanesOf(state).includes(a.toLane)) await this.deliver(sid, a, `${a.toName} is no longer here, so it won't answer this.`, true, true, true);
+        else if (state.withdrawn.includes(a.seq)) await this.deliver(sid, a, `This was taken back before ${a.toName} got to it.`, true, true, true);
+        else ended.add(a.toLane);
+        continue;
+      }
+      // Cut short, and maybe told to carry on since (answerAsks).
+      if ((a.reply.person || a.reply.short) && now - at(a.reply.seq) <= HANDED_MAX_MS && runOf(state, a.toLane).status !== "running" && !stoppedByPerson(events, a.toLane)) ended.add(a.toLane);
+      if (now - at(a.reply.seq) > HANDED_MAX_MS) continue;
+      const asker = askerOf(state, a);
+      if (!asker) continue;
+      if (a.task) {
+        if (a.reply.seq > (meshOf(state).readUpTo?.[asker] ?? 0)) reported.set(asker, [...(reported.get(asker) ?? []), a]);
+        continue;
+      }
+      if (runOf(state, asker).status === "running") continue;
+      const waited = (a.unwaitedSeq ?? log.over(a.fromLane, a.seq) ?? Infinity) < a.reply.seq;
+      if (waited && !log.told(a.id) && (a.reply.person || may(asker))) await this.tellAsker(sid, a, a.reply.text);
+    }
+    // A report that hasn't reached the lead: it waited a little for the others', or Friday closed before the word went. leadReport tells
+    // what is untold, once.
+    for (const [asker, mine] of reported) {
+      const untold = untoldReports(events, asker, mine, BOARD_NAME);
+      if (untold.length && may(asker)) await this.reportToLead(sid, untold[0]!, untold.some((a) => a.reply.short), now);
+    }
+    for (const lane of ended) {
+      // Still at it: only what it finished before the task it is on now.
+      if (runOf(state, lane).status === "running") {
+        await this.answerAsks(sid, lane);
+        continue;
+      }
+      const last = events.findLast((e) => (e.lane ?? MAIN_LANE) === lane && ["run.started", "run.resume", "run.ended", "run.pause", "run.cancel"].includes(e.body.type));
+      if (!last || now - last.ts < SETTLE_MS) continue;
+      if (last.body.type === "run.ended" && !last.body.cut) await this.answerAsks(sid, lane);
+      else if (last.body.type === "run.pause" || last.body.type === "run.cancel") await this.onRunStopped(sid, lane, last.actor.name, last.body.type === "run.cancel");
+    }
+    return left;
+  }
+
+  /**
+   * Now and then, for each session whose agents have something out with each other: held messages whose reason is over go; finished
+   * work whose giver was never told is told, once, read from the log; wakes whose cause came while nobody was looking go off. What the
+   * end of a turn does at once, for the ends that were lost (the app closed, the computer slept). False when nothing is left open.
+   */
+  async sweepTalk(sid: string, now = Date.now(), /** How many agents this look may start (start-room.ts); the rest go in the next. */ room?: StartRoom): Promise<boolean> {
+    if (!(await this.store.exists(sid))) return false;
+    await this.releaseHeld(sid, { now, ...(room ? { room } : {}) });
+    await this.sweepAsks(sid, now);
+    const left = await this.settleAsks(sid, now, room);
+    for (const lane of new Set(Object.values((await this.store.state(sid)).wakes ?? {}).map((w) => w.lane))) await this.dueWakes(sid, lane, now, true, room);
+    const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
+    const answered = new Set(events.flatMap((e) => (e.body.type === "peer.answer" ? [e.body.re] : [])));
+    const asked = new Map<string, SessionEvent>(events.flatMap((e) => (e.body.type === "instruction" && e.body.peer?.ask && !answered.has(e.body.peer.ask) ? [[e.lane ?? MAIN_LANE, e] as const] : [])));
+    for (const lane of asked.keys()) await this.answerPeerAsks(sid, lane, { before: now - SETTLE_MS, ...(lane !== MAIN_LANE && !lanesOf(state).includes(lane) && !!state.goneLanes?.includes(lane) ? { gone: "That agent is no longer here, so it won't answer this." } : {}) });
+    const tells = await this.tellGivers(sid, undefined, now, room);
+    const after = await this.store.state(sid);
+    const log = talkIndex(events);
+    return (
+      left ||
+      tells ||
+      asked.size > 0 ||
+      Object.values(after.heldTalk ?? {}).some((h) => h.why !== "stopped") ||
+      Object.values(meshOf(after).asks).some((a) => !a.reply || (a.task && a.reply.seq > (after.mesh?.readUpTo?.[a.fromLane] ?? 0) && now - (log.at(a.reply.seq) ?? now) < 3 * REPORT_WAIT_MS)) ||
+      Object.values(after.wakes ?? {}).some((w) => w.on.lane || w.on.task || w.on.thread) ||
+      // Just now: what ended is left to its own end first, and looked at once more.
+      now - (events.at(-1)?.ts ?? 0) < 3 * SETTLE_MS
+    );
   }
 
   /** Wait on the bus for the answer to `id`, or the asker's run being stopped. */
@@ -2514,26 +2919,34 @@ export class AgentMesh {
    * before it was done (a stop, an error, a usage limit, its agent gone), so a task's list doesn't count it finished (2026-10-28
    * QA: a task stopped partway sat in Done).
    */
-  async deliver(sid: string, ask: MeshAsk, text: string, auto: boolean, urgent = false, short = false): Promise<void> {
+  async deliver(sid: string, ask: MeshAsk, text: string, auto: boolean, urgent = false, short = false, /** A person stopped the work: told without being woken. */ person = false): Promise<void> {
     // A task from a lead since taken off the team reports to the lead now (askerOf); its answer is logged where that lead is.
     const asker = askerOf(await this.store.state(sid), ask);
-    const body: EventBody = { type: "mesh.replied", id: ask.id, fromLane: ask.toLane, fromName: ask.toName, toLane: ask.fromLane, toName: ask.fromName, text: cut(text), ...(auto ? { auto: true } : {}), ...(short ? { short: true } : {}) };
+    const body: EventBody = { type: "mesh.replied", id: ask.id, fromLane: ask.toLane, fromName: ask.toName, toLane: ask.fromLane, toName: ask.fromName, text: cut(text), ...(auto ? { auto: true } : {}), ...(short ? { short: true } : {}), ...(person ? { person: true } : {}), ...(ask.reply ? { again: true } : {}) };
     const r = await this.store.append(sid, agentActor(ask.toName), body, { lane: asker ?? ask.fromLane });
     if (!r.ok) return;
-    if (ask.task) return this.reportToLead(sid, ask, urgent);
-    if (!asker) return;
     const now = await this.store.state(sid);
     const a = meshOf(now).asks[ask.id];
+    // Answered by another cause a moment before (its turn's end and a Stop): that one tells it.
+    if (a?.reply && a.reply.seq !== r.seq) return;
+    if (ask.task) return this.reportToLead(sid, ask, urgent);
+    if (!asker) return;
     // Still waiting only while the run that asked is the one going: an ask lives in its run. One cut off by a crash or a stop never
     // said it stopped waiting, and its answer, logged after the restart, never reached the asker (2026-11-04 soak: Sol answered
     // Ivy, and Ivy's check_messages said "Nothing new" for 25 minutes).
     const run = runOf(now, ask.fromLane);
     const waiting = run.status === "running" && run.sinceSeq <= ask.seq;
     if (a?.unwaitedSeq === undefined ? waiting : a.unwaitedSeq > r.seq) return;
+    await this.tellAsker(sid, ask, text, person);
+  }
+
+  /** The answer to a question whose asker no longer waits in its turn, as a message to it. */
+  private async tellAsker(sid: string, ask: MeshAsk, text: string, quiet = !!ask.reply?.person): Promise<void> {
     // A report starts a chain rather than lengthening one, as the board's do (Arun, 2026-10-28: the hop limit stopped a night's work
     // at its fourth report).
     const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "reply", re: ask.id, ...(ask.task ? { ofTask: true } : {}), fromLane: ask.toLane, fromName: ask.toName, toName: ask.fromName, hop: 1, by: ask.by };
     // What goes back into its context is capped (spec 31 F6); the whole answer is on its card (mesh.replied above).
+    if (quiet) return void (await this.tellLater(sid, ask.fromLane, ask.toName, capBack(text), { mesh }));
     await this.store.append(sid, agentActor(ask.toName), { type: "instruction", text: capBack(text), interrupt: false, mesh }, { lane: ask.fromLane });
     void this.bus.wake(sid, ask.fromLane);
   }
@@ -2542,37 +2955,65 @@ export class AgentMesh {
    * A task's report, to the lead that assigned it, in batches (Arun, 2026-10-19: "so everything isn't delegated to the boss").
    * Each report waking the lead made it a router, re-reading one report at a time while the rest of the team waited on it.
    * Now a report waits in the lead's inbox (check_messages shows it at once), and the lead is woken once, with every report
-   * of the batch together, when its last open task is done, or straight away when one is blocked or failed.
+   * of the batch together: a few minutes after the first, or as soon as none of the others is being worked on, or straight away when
+   * one is blocked or failed.
    */
-  private async reportToLead(sid: string, ask: MeshAsk, urgent: boolean): Promise<void> {
+  private reportToLead(sid: string, ask: MeshAsk, urgent: boolean, now?: number): Promise<void> {
+    return this.reportingIn(sid, () => this.leadReport(sid, ask, urgent, now));
+  }
+
+  /** Reports to whoever gave the work, one at a time: two agents finishing together each read the other's as untold, and told it twice. */
+  private reporting = new Map<string, Promise<unknown>>();
+  private reportingIn<T>(sid: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.reporting.get(sid) ?? Promise.resolve()).then(fn, fn);
+    const tail = run.catch(() => {});
+    this.reporting.set(sid, tail);
+    void tail.then(() => void (this.reporting.get(sid) === tail && this.reporting.delete(sid)));
+    return run;
+  }
+
+  private async leadReport(sid: string, ask: MeshAsk, urgent: boolean, now = Date.now()): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
     const lead = askerOf(state, ask);
     if (!lead) return;
     const mine = Object.values(meshOf(state).asks).filter((a) => a.task && askerOf(state, a) === lead);
     const open = mine.filter((a) => !a.reply);
-    if (open.length && !urgent) return;
-    // Since the lead last got a batch: every report it hasn't been handed.
-    const lastBatch = events.findLast((e) => (e.lane ?? MAIN_LANE) === lead && e.body.type === "instruction" && e.body.mesh?.batch)?.seq ?? 0;
-    const reports = mine.filter((a) => a.reply && a.reply.seq > lastBatch).sort((a, b) => a.reply!.seq - b.reply!.seq);
+    // While others are open, not those it has read already (check_messages): nothing wakes it for them.
+    const read = open.length ? (meshOf(state).readUpTo?.[lead] ?? 0) : 0;
+    const reports = untoldReports(events, lead, mine, BOARD_NAME).filter((a) => a.reply.seq > read);
     if (!reports.length) return;
-    const text = [
-      // Each capped (spec 31 F6): a batch of whole reports landed in the lead at once. The rest is on each report's card.
-      ...reports.map((a) => `## ${a.toName}: ${clip(a.text.split("\n")[0]!.trim(), 120)}\n${capBack(a.reply!.text)}`),
-      open.length ? `Still working: ${open.map((a) => `${a.toName} (${clip(a.text.split("\n")[0]!.trim(), 80)})`).join(", ")}.` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-      .slice(0, MAX_TEXT * 2);
-    const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "reply", re: ask.id, ofTask: true, batch: open.length ? "early" : "done", fromLane: ask.toLane, fromName: ask.toName, toName: laneName(state, lead), hop: 1, by: ask.by };
-    let more = "";
-    if (!open.length) more = (await this.teamDone?.(sid, lead).catch(() => null)) ?? "";
+    // Only word of work a person stopped: read when the lead next runs. With another's report it goes as that one does.
+    const quiet = reports.every((a) => a.reply.person);
+    // The rest of the batch is waited for a little, never for its last task: one that never closed held every finished report back
+    // (dropped-work census 2026-12-25, 5). Nothing else under way: there is nothing to wait for. The minute's look sends it (settleAsks).
+    const oldest = events.find((e) => e.seq === reports[0]!.reply.seq)?.ts ?? 0;
+    if (!urgent && now - oldest < REPORT_WAIT_MS && open.some((a) => runOf(state, a.toLane).status === "running")) return;
+    // Tasks a guard still holds: given, but not started, so the batch isn't "every task".
+    const later = Object.values(state.heldTalk ?? {}).filter((h) => h.mesh?.kind === "task" && h.mesh.fromLane === lead);
+    // Each capped (spec 31 F6): a batch of whole reports landed in the lead at once. The rest is on each report's card. More than fit in
+    // one message go in the next, rather than cut off and marked read (census 21).
+    const parts = inParts(reports.map((a) => ({ id: a.id, text: `## ${a.toName}: ${clip(a.text.split("\n")[0]!.trim(), 120)}\n${capBack(a.reply.text)}` })), MAX_TEXT * 2);
+    const still = quiet ? [] : [
+      open.length ? `Still open: ${open.map((a) => `${a.toName} (${clip(a.text.split("\n")[0]!.trim(), 80)})`).join(", ")}.` : "",
+      later.length ? `Not started yet: ${later.map((h) => `${laneName(state, h.lane)} (${clip(h.text.split("\n")[0]!.trim(), 80)})`).join(", ")}.` : "",
+      open.length ? "" : ((await this.teamDone?.(sid, lead).catch(() => null)) ?? ""),
+    ].filter(Boolean);
     let together = "The team";
     if (state.options.team) together = "The crew"; // Who the batched reports are from, in a crew (Arun, 2026-10-28: "rename team to something else").
-    const sent = await this.store.append(sid, agentActor(open.length ? ask.toName : together), { type: "instruction", text: more ? `${text}\n\n${more}` : text, interrupt: false, mesh }, { lane: lead });
-    if (!sent.ok) return;
+    const one = reports.length === 1 ? reports[0]!.toName : together;
+    let sent = 0;
+    for (const [i, part] of parts.entries()) {
+      const last = i === parts.length - 1;
+      const text = [...part.map((p) => p.text), ...(last ? still : [])].join("\n\n");
+      const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "reply", re: ask.id, ofTask: true, batch: open.length || later.length || !last ? "early" : "done", told: part.map((p) => p.id), fromLane: ask.toLane, fromName: ask.toName, toName: laneName(state, lead), hop: 1, by: ask.by };
+      const r = quiet ? await this.tellLater(sid, lead, one, text, { mesh }) : await this.store.append(sid, agentActor(open.length ? one : together), { type: "instruction", text, interrupt: false, mesh }, { lane: lead });
+      if (!r.ok) break;
+      sent = Math.max(sent, ...part.map((p) => reports.find((a) => a.id === p.id)!.reply.seq));
+    }
+    if (!sent) return;
     // Handed together: the reports are read, and check_messages doesn't offer them again.
-    await this.store.append(sid, FRIDAY, { type: "mesh.read", upTo: sent.seq }, { lane: lead });
-    void this.bus.wake(sid, lead);
+    await this.store.append(sid, FRIDAY, { type: "mesh.read", upTo: sent }, { lane: lead });
+    if (!quiet) void this.bus.wake(sid, lead);
   }
 
   /** reply_to_agent: answer a question asked of this agent, now. */
@@ -2583,6 +3024,8 @@ export class AgentMesh {
     const ask = req.id ? open.find((a) => a.id === req.id.trim()) : open.sort((a, b) => b.seq - a.seq)[0];
     if (!ask) return { output: req.id ? `No question with id ${req.id} is waiting for your answer.` : "No agent is waiting for an answer from you.", isError: true };
     await this.deliver(sid, ask, text, false);
+    // A question of this agent's own to the one it just answered, held until now.
+    await this.releaseHeld(sid);
     return { output: `Sent your answer to ${ask.fromName}.` };
   }
 
@@ -2616,10 +3059,11 @@ export class AgentMesh {
     const big = splits({ owns: [], detail: task }) ? `\n\n[Friday] ${SPLIT_HINT}` : "";
     const r = await this.send(sid, lane, { to, text: `${task.trim()}${big}${team}`, kind: "task" });
     if (!r.ok) return { output: r.error, isError: true };
+    if (r.later) return { output: `${r.later} It starts then, and its report comes to you as any task's does. Assign the other pieces now, or do this one yourself if it can't wait and say so to ${r.toName}.` };
     await this.unwait(sid, lane, r.id);
     const near = this.near(sid, r.to);
     const room = near ? ` Its ${near.label} usage is ${near.pct}% used: if it runs out partway, Friday hands the task to an agent with room, with what it did.` : "";
-    return { output: `${room ? `${room.trim()}\n\n` : ""}Assigned to ${r.toName}${r.held ? ", which the person has put on hold: it starts only when they let it go, so give it to someone else if it can't wait" : r.offline ? ", which is offline: it starts when it is back" : r.busy ? ", which finishes what it is doing first and then starts this as a turn of its own" : ", which is starting on it now"}. Assign the other pieces now so they run at the same time. You are woken once, with every report together, when all your tasks are done (sooner if one is blocked); check_messages shows reports as they come.` };
+    return { output: `${room ? `${room.trim()}\n\n` : ""}Assigned to ${r.toName}${r.held ? ", which the person has put on hold: it starts only when they let it go, so give it to someone else if it can't wait" : r.offline ? ", which is offline: it starts when it is back" : r.busy ? ", which finishes what it is doing first and then starts this as a turn of its own" : ", which is starting on it now"}. Assign the other pieces now so they run at the same time. Their reports come to you within minutes of each being done, together when they finish close to each other, and at once if one is blocked; check_messages shows them as they come.` };
   }
 
   /**
@@ -2668,6 +3112,9 @@ export class AgentMesh {
     // The same task twice in one list, or a task another crew mate is already on (crew-dupes.ts; spec 24 wave 2, Arun 2026-12-08:
     // "24/7 READY AGENTS"): left out, and said, rather than done twice.
     const left: string[] = [];
+    // What didn't go up, said: tasks past what a board holds went without a word, and nobody did them (census 2026-12-25, 22).
+    const over = raw.slice(MAX_BOARD_TASKS).map((x) => str((x as { title?: unknown } | null)?.title).trim()).filter(Boolean);
+    const overLine = over.length ? ` Not posted: a board holds ${MAX_BOARD_TASKS} tasks, so ${over.length === 1 ? "this one is" : `these ${over.length} are`} still yours to post when it is through: ${over.map((t) => `"${clip(t, 80)}"`).join(", ")}.` : "";
     for (const [i, j] of [...repeatsWithin(tasks.map((t) => `${t.title} ${t.detail === t.title ? "" : t.detail}`))].reverse()) {
       left.push(`"${tasks[i]!.title}" repeats "${tasks[j]!.title}"`);
       used.delete(tasks[i]!.id);
@@ -2681,7 +3128,7 @@ export class AgentMesh {
         used.delete(tasks[i]!.id);
         tasks.splice(i, 1);
       }
-    const leftLine = left.length ? ` Left out, as already being done: ${left.reverse().join("; ")}.` : "";
+    const leftLine = `${left.length ? ` Left out, as already being done: ${left.reverse().join("; ")}.` : ""}${overLine}`;
     if (!tasks.length) return { output: `Nothing posted: every task is already being done.${leftLine} Leave those to whoever has them.` };
     // Waiting on a task that isn't there would never start.
     for (const t of tasks) t.after = t.after.filter((a) => used.has(a) && a !== t.id);
@@ -2727,7 +3174,7 @@ export class AgentMesh {
       const events = await this.store.events(sid);
       const end = events.findLast((e) => e.body.type === "board.finished" && e.body.id === stuck.id && e.body.status === "blocked");
       const need = end?.body.type === "board.finished" ? waitsOnYou(end.body.report ?? "") : null;
-      const answered = !!end && events.some((e) => e.seq > end.seq && e.body.type === "instruction" && e.actor.kind === "human");
+      const answered = !!end && events.some((e) => e.seq > end.seq && ((e.body.type === "instruction" && e.actor.kind === "human") || (e.body.type === "ask.cleared" && (e.lane ?? MAIN_LANE) === (end.lane ?? MAIN_LANE))));
       if (need && !answered) return { output: `"${stuck.id}" waits on the person: ${need}. They've been asked; it isn't taken back until they answer. Leave it, and take other work.`, isError: true };
     }
     const t = stuck ?? (key ? ready.find((x) => x.id === key) : (ready.find((x) => suits(x, name)) ?? ready[0]));
@@ -3027,7 +3474,9 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
    * is free like any idle one, and what is ready is handed out.
    */
   async onRunStopped(sid: string, lane: string, by: string, cancelled = false): Promise<void> {
-    return this.settlingIn(sid, () => this.runStopped(sid, lane, by, cancelled));
+    await this.settlingIn(sid, () => this.runStopped(sid, lane, by, cancelled));
+    // A cancel clears what a guard held for it as it clears its queue.
+    if (cancelled) await this.releaseHeld(sid);
   }
 
   /** What is open in a session, settled one pass at a time: a Stop and a lane going each read what the other just answered. */
@@ -3045,6 +3494,7 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     const stop = events.findLast((e) => (e.lane ?? MAIN_LANE) === lane && (e.body.type === "run.pause" || e.body.type === "run.cancel"));
     if (!stop) return;
     const name = laneName(state, lane);
+    const person = endedByPerson(stop);
     const start = events.findLast((e) => e.seq < stop.seq && e.body.type === "run.started" && (e.lane ?? MAIN_LANE) === lane);
     const queued = new Set(pendingFor(state, lane));
     for (const ask of Object.values(meshOf(state).asks).filter((a) => a.toLane === lane && !a.reply)) {
@@ -3052,17 +3502,29 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
       if (queued.has(ask.seq) || state.withdrawn.includes(ask.seq)) continue;
       const got = events.find((e) => e.body.type === "instructions.delivered" && (e.lane ?? MAIN_LANE) === lane && e.body.seqs.includes(ask.seq));
       if (got && got.seq > stop.seq) continue;
-      const said = got ? answerFrom(events, lane, got.seq, stop.seq) : "";
-      const what = `${by} ${cancelled ? "cancelled" : "stopped"} ${name}'s task before it ${got ? "finished" : "got to this"}. It is ready again: ask once more if you still need it.`;
-      await this.deliver(sid, ask, said ? `${said}\n\n(${what})` : what, true, true, true);
+      const report = got && reportOf(events, lane, got, stop.seq);
+      // Done before the turn that was stopped: its report, not that it was stopped.
+      if (got && report?.next && report.text) {
+        const facts = ask.task ? factsOf(state, events, lane, got, report.next) : "";
+        await this.deliver(sid, ask, [report.text, facts].filter(Boolean).join("\n\n"), true);
+        continue;
+      }
+      const said = report?.text ?? "";
+      const what = `${by} ${cancelled ? "cancelled" : "stopped"} ${name}'s task before it ${got ? "finished" : "got to this"}. It is ready again${person ? ` for something else. ${LEAVE_STOPPED}` : ": ask once more if you still need it."}`;
+      await this.deliver(sid, ask, said ? `${said}\n\n(${what})` : what, true, true, true, person);
     }
     const b = state.board;
     if (b && start)
       for (const t of b.tasks) {
         if (t.status !== "claimed" || t.lane !== lane || !ranTask(events, lane, start.seq, stop.seq, t.id)) continue;
-        await this.store.append(sid, FRIDAY, { type: "board.finished", id: t.id, lane, name, status: "blocked", report: `${by} stopped ${name} on it. ${name} is free again; reassign or retry it.` }, { lane });
-        await this.reportBoard(sid, true);
+        await this.store.append(sid, FRIDAY, { type: "board.finished", id: t.id, lane, name, status: "blocked", report: `${by} stopped ${name} on it. ${person ? LEAVE_STOPPED : `${name} is free again; reassign or retry it.`}` }, { lane });
+        await this.reportBoard(sid, true, person);
       }
+    await this.answerPeerAsks(sid, lane).catch((e: Error) => console.error("[peers] answer:", e.message));
+    // Whoever waits on this turn hears it was stopped, or it waits for an end that won't come.
+    const saidLast = start ? answerFrom(events, lane, start.seq, stop.seq) : "";
+    for (const w of Object.values(state.wakes ?? {})) if (w.on.lane === lane && w.lane !== lane && !stoppedByPerson(events, w.lane)) await this.fireWake(sid, w.id, `${by} stopped ${name}'s turn.`, saidLast ? `It said last: "${clip(saidLast.replace(/\s+/g, " "), 200)}"` : "", person ? { quiet: true } : undefined);
+    await this.tellGivers(sid, lane).catch((e: Error) => console.error("[mesh]", e.message));
     await this.dispatch(sid);
   }
 
@@ -3074,6 +3536,8 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
   async sweep(sid: string, now = Date.now()): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
     const b = state.board;
+    // Through: told now if its end wasn't (Friday closed between the last task landing and the word about it). Nothing new says nothing.
+    if (b && !boardBusy(state) && !b.proposed) await this.reportBoard(sid, false);
     if (!b || !boardBusy(state)) return void this.live.delete(sid);
     for (const t of b.tasks) {
       const lane = t.status === "claimed" ? t.lane : t.status === "review" ? t.reviewer?.lane : undefined;
@@ -3244,6 +3708,8 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     // Out of usage until its limit lifts: nothing goes to it, a review included.
     const limited = new Set(limitedLanes(state, evs).keys());
     for (const l of limited) skip.add(l);
+    // Nor one a person stopped, until the board moves again by their doing (held.ts).
+    for (const l of lanesOf(state)) if (!takesBoard(evs, l)) skip.add(l);
     for (const l of this.leaving.get(sid) ?? []) skip.add(l); // a teammate on its way out of the session (onLaneRemoved)
     /** Tasks a person handed to one agent, tried once this round (see `chosen` below). */
     const tried = new Set<string>();
@@ -3420,8 +3886,15 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     const end = endSeq ? events.find((e) => e.seq === endSeq) : events.findLast((e) => e.body.type === "run.ended" && (e.lane ?? MAIN_LANE) === lane);
     if (end?.body.type !== "run.ended" || end.body.outcome === "waiting") return;
     const start = events.findLast((e) => e.seq < end.seq && e.body.type === "run.started" && (e.lane ?? MAIN_LANE) === lane) ?? end;
-    const said = answerFrom(events, lane, start.seq, end.seq);
+    const ran = answerFrom(events, lane, start.seq, end.seq);
+    // The task's own words: a message read after it in the same run has words of its own.
+    const wordsOn = (id: string) => {
+      const mine = new Set(events.flatMap((e) => (e.body.type === "instruction" && e.body.mesh?.board === id ? [e.seq] : [])));
+      const got = events.findLast((e) => e.seq > start.seq && e.seq < end.seq && (e.lane ?? MAIN_LANE) === lane && e.body.type === "instructions.delivered" && e.body.seqs.some((q) => mine.has(q)));
+      return got ? reportOf(events, lane, got, end.seq).text : ran;
+    };
     for (const t of b.tasks) {
+      const said = wordsOn(t.id);
       if (t.status === "claimed" && t.lane === lane) {
         // Only a turn that was this task's finishes it: one it was handed or claimed in. A turn a person started for something
         // else on the same agent says nothing about the task, which stays the agent's.
@@ -3501,13 +3974,20 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
   }
 
   /** How the board went, to the agent that posted it, once: every report since the last, together. */
-  private async reportBoard(sid: string, urgent: boolean): Promise<void> {
+  private reportBoard(sid: string, urgent: boolean, /** For a task whose agent a person stopped. */ person = false): Promise<void> {
+    return this.reportingIn(sid, () => this.boardReport(sid, urgent, person));
+  }
+
+  private async boardReport(sid: string, urgent: boolean, person: boolean): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
     const b = state.board;
     if (!b) return;
     const busy = boardBusy(state);
     if (busy && !urgent) return;
-    const last = events.findLast((e) => (e.lane ?? MAIN_LANE) === b.fromLane && e.body.type === "instruction" && e.body.mesh?.batch && e.seq > b.seq)?.seq ?? b.seq;
+    // To the agent that posted it, or the lead now when that one is gone: written to a lane no longer here, it reached nobody.
+    const to = b.fromLane === MAIN_LANE || lanesOf(state).includes(b.fromLane) ? b.fromLane : state.lead && lanesOf(state).includes(state.lead) ? state.lead : null;
+    if (!to) return;
+    const last = events.findLast((e) => (e.body.type === "instruction" || e.body.type === "mesh.held") && !!e.body.mesh?.batch && e.body.mesh.fromName === BOARD_NAME && e.seq > b.seq)?.seq ?? b.seq;
     const moved = new Set(events.filter((e) => e.seq > last && (e.body.type === "board.finished" || e.body.type === "board.reviewed")).map((e) => (e.body as { id: string }).id));
     const tasks = b.tasks.filter((t) => moved.has(t.id) && (t.status === "done" || t.status === "blocked"));
     if (!tasks.length) return;
@@ -3522,11 +4002,13 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     // behind the run that posted it). With nobody, the lead reading it couldn't message its own session's Codex on its owner's
     // plan ("takes arundass's work only"), 189 times in a 50-minute soak (2026-11-04).
     const by = b.by ?? behindRun(state, events.filter((e) => e.seq < b.seq), b.fromLane).person;
-    const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "reply", ofTask: true, batch: busy ? "early" : "done", fromLane: b.fromLane, fromName: "The board", toName: b.fromName, hop: 1, by };
+    const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "reply", ofTask: true, batch: busy ? "early" : "done", fromLane: b.fromLane, fromName: BOARD_NAME, toName: to === b.fromLane ? b.fromName : laneName(state, to), hop: 1, by };
+    // A person stopped it and nothing else landed: the lead reads it when it next runs, rather than being woken to hand it out again.
+    if (person && (busy || tasks.every((t) => t.status === "blocked"))) return void (await this.tellLater(sid, to, BOARD_NAME, text, { mesh }));
     let more = "";
-    if (!busy) more = (await this.teamDone?.(sid, b.fromLane).catch(() => null)) ?? "";
-    const sent = await this.store.append(sid, agentActor("The board"), { type: "instruction", text: more ? `${text}\n\n${more}` : text, interrupt: false, mesh }, { lane: b.fromLane });
-    if (sent.ok) void this.bus.wake(sid, b.fromLane);
+    if (!busy) more = (await this.teamDone?.(sid, to).catch(() => null)) ?? "";
+    const sent = await this.store.append(sid, agentActor(BOARD_NAME), { type: "instruction", text: more ? `${text}\n\n${more}` : text, interrupt: false, mesh }, { lane: to });
+    if (sent.ok) void this.bus.wake(sid, to);
   }
 
   /**
@@ -3553,37 +4035,36 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     if (!lane) for (const k of [...this.quietTold.keys(), ...this.wakesTaken.keys()]) if (mine(k)) (this.quietTold.delete(k), this.wakesTaken.delete(k));
   }
 
-  /** Assigned work told about already, by ask and why: once each. */
-  private askTold = new Map<string, number>();
   /**
    * Work a crew mate was given (assign_task) that hasn't started and can't start by itself: its computer offline five minutes, put
    * on hold by the person, or its run paused. Whoever gave it is told once, to give it to someone else or do it, rather than waiting
    * for a report that never comes (crew review, 2026-12-01: assigned work had no timeout, and a lead's batch waited for good).
    */
   async sweepAsks(sid: string, now = Date.now()): Promise<void> {
+    return this.reportingIn(sid, () => this.unstartedAsks(sid, now));
+  }
+
+  private async unstartedAsks(sid: string, now: number): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
     for (const a of Object.values(meshOf(state).asks)) {
       if (!a.task || a.reply || !lanesOf(state).includes(a.toLane) || !lanesOf(state).includes(a.fromLane)) continue;
-      // Started on it since it was given: its run's end answers it (answerAsks).
-      if (events.some((e) => e.seq > a.seq && (e.lane ?? MAIN_LANE) === a.toLane && e.body.type === "run.started")) continue;
+      // In front of it: its turn's end answers it (answerAsks). Not any turn since: one for somebody else says nothing of this (census 10).
+      if (events.some((e) => e.seq > a.seq && (e.lane ?? MAIN_LANE) === a.toLane && e.body.type === "instructions.delivered" && e.body.seqs.includes(a.seq))) continue;
       const given = events.find((e) => e.seq === a.seq)?.ts ?? now;
       const eng = state.engines[a.toLane];
-      const why = heldByPerson(events, a.toLane)
-        ? "the person put it on hold"
-        : runOf(state, a.toLane).status === "paused"
+      const person = heldByPerson(events, a.toLane) ? "the person put it on hold" : stoppedByPerson(events, a.toLane) ? "the person stopped it" : "";
+      if (person) {
+        await this.tellOnce(sid, events, a.fromLane, a.fromName, `${a.toName} hasn't started on what you gave it ("${clip(a.text.replace(/\s+/g, " "), 120)}"): ${person}. It starts when they let it. Don't hand this out again, to it or anyone else, unless they ask.`, true);
+        continue;
+      }
+      const why = runOf(state, a.toLane).status === "paused"
           ? "its run is paused"
           : eng && !eng.online && now - given > 5 * 60_000
             ? "its computer has been offline for a while"
             : "";
       if (!why) continue;
-      const key = `${sid}|${a.id}|${why}`;
-      if (this.askTold.has(key)) continue;
-      this.askTold.set(key, now);
-      for (const [k, t] of this.askTold) if (now - t > 7 * 86_400_000) this.askTold.delete(k);
       const text = `${a.toName} hasn't started on what you gave it ("${clip(a.text.replace(/\s+/g, " "), 120)}"): ${why}. Give it to someone else with assign_task, or do it yourself, rather than wait for its report.`;
-      const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "tell", fromLane: a.fromLane, fromName: "Friday", toName: a.fromName, hop: 1, by: null };
-      const sent = await this.store.append(sid, agentActor("Friday"), { type: "instruction", text, interrupt: false, mesh }, { lane: a.fromLane });
-      if (sent.ok) void this.bus.wake(sid, a.fromLane);
+      await this.tellOnce(sid, events, a.fromLane, a.fromName, text);
     }
   }
 
@@ -3923,18 +4404,25 @@ Work to this from here.`, kind: "tell", system: true }).catch(() => undefined);
     // A teammate that switched tools carries its own work on: its task, its board claim and its asks are still its own.
     if (this.teamSwitch && (await this.teamSwitch(sid, lane).catch(() => false))) return void (await this.dispatch(sid).catch(said("[board] dispatch:")));
     await this.boardRunEnded(sid, lane).catch(said("[board]"));
+    // Out of usage mid-task, or its service down: someone else carries it on, or it carries on itself (limit-handoff.ts). Settled before
+    // anyone is told how the turn ended, so nobody hears it failed when it goes on. A crew's after its tasks, which go to a mate first.
+    const crew = !!(await this.store.state(sid)).options.team;
+    if (!crew) await this.onLimit(sid, lane).catch(said("[limit]"));
     await this.answerAsks(sid, lane);
+    if (crew) await this.onLimit(sid, lane).catch(said("[limit]"));
     await this.answerPeerAsks(sid, lane).catch(said("[peers] answer:"));
     // Whoever waited on this agent's turn is woken; and a turn that itself ended waiting gets its wake (wake_me_when).
     await this.wakeOnTurn(sid, lane).catch(said("[wake]"));
     await this.wakeOnThread(sid).catch(said("[wake]"));
+    // Work it was given in a message: whoever waits to hear hears. And its own, given out before, that ended while it was still at it.
+    await this.tellGivers(sid, lane).catch(said("[mesh]"));
+    // What a guard held for this turn's end: the messages it sent too many of, a question that waited on its answer.
+    await this.releaseHeld(sid).catch(said("[mesh]"));
     // Its task done: the wakes it set for itself are called off, so nothing spends a turn on finished work.
     await this.doneWakes(sid, lane).catch(said("[wake]"));
     await this.autoWake(sid, lane).catch(said("[wake]"));
     // The wakes it asked for that came while it was on hold, now that it isn't.
     await this.dueWakes(sid, lane).catch(said("[wake]"));
-    // Out of usage mid-task: someone else carries it on, or it carries on itself when the limit lifts (limit-handoff.ts).
-    await this.onLimit(sid, lane).catch(said("[limit]"));
     // An agent just became free: hand it what is ready.
     await this.dispatch(sid).catch(said("[board] dispatch:"));
   }
@@ -4054,7 +4542,7 @@ ${task}`,
    */
   private async carryOn(sid: string, ask: MeshAsk, lane: string, said: string, facts: string, out: Limited): Promise<string | null> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
-    const targets = limitTargets(state, events, lane).filter((x) => x.id !== ask.fromLane);
+    const targets = limitTargets(state, events, lane, Date.now(), undefined, !!state.options.team).filter((x) => x.id !== ask.fromLane);
     const order = this.roomFirst(sid, targets.map((x) => x.id));
     for (const t of order.map((id) => targets.find((x) => x.id === id)!)) {
       const brief = [
@@ -4075,44 +4563,83 @@ ${task}`,
 
   private async answerAsks(sid: string, lane: string): Promise<void> {
     const [state, events] = await Promise.all([this.store.state(sid), this.store.events(sid)]);
-    const open = Object.values(meshOf(state).asks).filter((a) => a.toLane === lane && !a.reply);
+    const open = Object.values(meshOf(state).asks).filter((a) => a.toLane === lane && (!a.reply || a.reply.person || a.reply.short));
     if (!open.length) return;
-    const end = events.findLast((e) => e.body.type === "run.ended" && (e.lane ?? MAIN_LANE) === lane);
-    if (end?.body.type !== "run.ended" || end.body.outcome === "waiting") return;
+    const running = runOf(state, lane).status === "running";
     const queued = new Set(pendingFor(state, lane));
     for (const ask of open) {
       if (queued.has(ask.seq) || state.withdrawn.includes(ask.seq)) continue;
-      const got = events.find((e) => e.body.type === "instructions.delivered" && (e.lane ?? MAIN_LANE) === lane && e.body.seqs.includes(ask.seq));
-      if (!got || got.seq > end.seq) continue;
-      const said = answerFrom(events, lane, got.seq, end.seq);
+      // Answered as cut short: only how it ended once a person had it carry on is still to be said.
+      const stop = ask.reply && events.findLast((e) => e.seq < ask.reply!.seq && (stopsOn(e, lane) || ((e.lane ?? MAIN_LANE) === lane && e.body.type === "run.ended")));
+      const got = ask.reply ? stop && wentOn(events, lane, stop)?.got : events.find((e) => e.body.type === "instructions.delivered" && (e.lane ?? MAIN_LANE) === lane && e.body.seqs.includes(ask.seq));
+      if (!got || (ask.reply && Date.now() - got.ts > HANDED_MAX_MS)) continue;
+      const last = events.findLast((e) => e.body.type === "run.ended" && (e.lane ?? MAIN_LANE) === lane && e.seq > got.seq);
+      const end = last?.body.type === "run.ended" ? { seq: last.seq, ts: last.ts, ev: last, body: last.body } : undefined;
+      const report = reportOf(events, lane, got, running ? Infinity : (end?.seq ?? Infinity));
+      const said = report.text;
+      // It went on to another task: this one is over, whether that one's turn is still going or how it ends.
+      if (report.next && said && !waitingOn(said) && !putOff(said)) {
+        const facts = ask.task ? factsOf(state, events, lane, got, report.next) : "";
+        await this.deliver(sid, ask, [said, facts].filter(Boolean).join("\n\n"), true, !!ask.task && BLOCKED.test(said));
+        continue;
+      }
+      // Its run is still going, or it stopped short and goes on with it by itself (task-report.ts): answered when that is over.
+      if (running || !end || end.body.outcome === "waiting" || end.body.cut) continue;
+      // Waiting to go on when a person stopped it (Stop all calls off what was to carry on): said as their Stop, to be read at the asker's
+      // next run, rather than as a limit with who to hand it to (joined crew days, 2026-12-25).
+      const halt = end.body.outcome === "error" ? standingStop(events, lane) : undefined;
+      if (halt && halt.seq > end.seq) {
+        const what = `${halt.actor.name} stopped ${ask.toName}'s task before it finished. It is ready again for something else. ${LEAVE_STOPPED}`;
+        await this.deliver(sid, ask, said ? `${said}\n\n(${what})` : what, true, true, true, true);
+        continue;
+      }
+      if (comesBack(state, events, lane, end.ev, ask.task ? {} : { within: SOON_MS })) continue;
+      const failed = end.body.outcome === "error";
       // Out of usage, said as that, with who can take the work now, rather than the tool's own message about upgrading its plan.
-      const out = end.body.outcome === "error" ? limitedLanes(state, events).get(lane) : undefined;
+      const out = failed ? limitedLanes(state, events).get(lane) : undefined;
       const free = out ? freeAgents(state, events, [ask.fromLane, lane]) : [];
+      const tried = events.filter((e) => e.seq > got.seq && e.seq < end.seq && (e.lane ?? MAIN_LANE) === lane && e.body.type === "resume.scheduled").length;
       const stopped = out
         ? `${ask.toName} ran out of usage before it finished: it is ${outOfUsage(state, out, Date.now())}.${free.length ? ` Free now: ${free.map((n) => `"${n}"`).join(", ")}. Hand it to one of them, saying what ${ask.toName} already did.` : " No other agent is free now; carry on with it yourself, or wait."}`
-        : `${ask.toName} stopped with an error before answering: ${clip(end.body.error ?? "", 400)}`;
+        : `${ask.toName} stopped with an error before answering: ${clip(end.body.error ?? "", 400)}${tried ? ` (Friday had it try again ${tried === 1 ? "once" : `${tried} times`}, and it won't try again by itself.)` : ""}`;
       // Out of usage, what it said before stopping comes first; otherwise its words are the answer as before.
-      const text = out ? `${said ? `${said}\n\n` : ""}${stopped}` : said || (end.body.outcome === "error" ? stopped : `${ask.toName} finished without saying anything.`);
+      const text = out ? `${said ? `${said}\n\n` : ""}${stopped}` : ask.task && failed && tried && said ? `${said}\n\n${stopped}` : said || (failed ? stopped : `${ask.toName} finished without saying anything.`);
       // A task another agent gave it, cut off by its limit, goes on to an agent that can carry it now, as the lead's own task with
       // the record of what was done, so its report comes back to the lead as any task's does. It went back to the lead to decide,
       // which handed it on by hand, or not at all while it was busy (Arun, 2026-10-25).
       if (ask.task && out) {
-        const handed = await this.carryOn(sid, ask, lane, said, factsOf(state, events, lane, got, end), out);
+        const handed = await this.carryOn(sid, ask, lane, said, factsOf(state, events, lane, got, end.ev), out);
         if (handed) {
           await this.deliver(sid, ask, handed, true);
           continue;
         }
+        // Nobody to take it, and a crew's goes on by itself when its limit lifts (onLimit): it is still that agent's, and whoever gave it
+        // is told so, rather than that it is over.
+        if (state.options.team && Date.now() - end.ts < SETTLE_MS) {
+          const asker = askerOf(state, ask);
+          if (asker) await this.tellOnce(sid, events, asker, laneName(state, asker), `${ask.toName} ran out of usage partway through "${clip(ask.text.replace(/\s+/g, " "), 120)}": it is ${outOfUsage(state, out, Date.now())}, and goes on with it then. Nobody else here can take it now. Its report still comes to you; carry on with the rest.`);
+          continue;
+        }
       }
       if (!ask.task) {
-        await this.deliver(sid, ask, text, true, false, end.body.outcome === "error");
+        await this.deliver(sid, ask, text, true, false, failed);
         continue;
       }
       // A task's report carries what the record shows it did, so the lead doesn't re-read files or re-run tests to find out;
       // one that failed or says it is blocked reaches the lead at once, rather than waiting for the rest of the batch.
-      const facts = factsOf(state, events, lane, got, end);
-      const urgent = end.body.outcome === "error" || blockedByRecord(state, events, lane, said);
-      await this.deliver(sid, ask, `${text}${facts ? `\n\n${facts}` : ""}`, true, urgent, end.body.outcome === "error");
+      const facts = factsOf(state, events, lane, got, end.ev);
+      const urgent = failed || blockedByRecord(state, events, lane, said);
+      await this.deliver(sid, ask, `${text}${facts ? `\n\n${facts}` : ""}`, true, urgent, failed);
     }
+  }
+
+  /** A word from Friday to the agent on `lane` about work it gave out, once each, read from the log: kept in memory, it was said again after every restart. */
+  private async tellOnce(sid: string, events: readonly SessionEvent[], lane: string, name: string, text: string, quiet = false): Promise<void> {
+    if (events.some((e) => (e.lane ?? MAIN_LANE) === lane && (e.body.type === "instruction" || e.body.type === "mesh.held") && e.body.text === text)) return;
+    const mesh: MeshNote = { id: randomBytes(5).toString("hex"), kind: "tell", fromLane: lane, fromName: "Friday", toName: name, hop: 1, by: null };
+    if (quiet) return void (await this.tellLater(sid, lane, "Friday", text, { mesh }));
+    const sent = await this.store.append(sid, agentActor("Friday"), { type: "instruction", text, interrupt: false, mesh }, { lane });
+    if (sent.ok) void this.bus.wake(sid, lane);
   }
 }
 

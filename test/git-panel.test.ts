@@ -80,7 +80,7 @@ test("history, one commit's changes, and how the branch stands to another", asyn
   assert.deepEqual(log.map((c) => c.subject), ["second", "init"]);
   assert.equal(log[0]!.pushed, undefined, "no upstream, so nothing is said about pushing");
   assert.ok(log[0]!.at > 0 && log[0]!.author === "t");
-  const shown = await showOf(r, log[0]!.sha);
+  const shown = (await showOf(r, log[0]!.sha))!;
   assert.deepEqual(shown.map((f) => f.path), ["a.txt"]);
   assert.match(shown[0]!.patch, /-one[\s\S]*\+changed/);
   assert.deepEqual(await compareOf(r, "other"), { base: "other", ahead: 1, behind: 0, files: 1, additions: 1, deletions: 10 });

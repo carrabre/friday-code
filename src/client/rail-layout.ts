@@ -15,7 +15,7 @@ import { useSyncExternalStore } from "react";
 // in Customize rail is off it, still in the palette. A layout kept before this (no `v`) has the Agent Board and Deep Dive, which
 // were behind the ⋯ by default, put back on the rail once.
 export type RailPlace =
-  | "sessions" | "design" | "agents" | "automations" | "review" | "board" | "customize" | "models" | "deepdive";
+  | "sessions" | "design" | "agents" | "automations" | "review" | "board" | "customize" | "models" | "deepdive" | "factory";
 export interface RailLayout {
   order: RailPlace[];
   /** Off the rail, in their order. */
@@ -27,7 +27,7 @@ export interface RailLayout {
 //
 // Design comes right after the threads (Arun, 2026-12-22, the picture they picked). A rail someone arranged gains it there too, once,
 // beside their threads wherever they put those; moved or switched off after that, it stays so.
-const PLACES: RailPlace[] = ["sessions", "design", "agents", "automations", "review", "board", "customize", "deepdive", "models"];
+const PLACES: RailPlace[] = ["sessions", "design", "agents", "automations", "factory", "review", "board", "customize", "deepdive", "models"];
 export const RAIL_DEFAULT: RailLayout = { order: [...PLACES], hidden: [] };
 /** The layout's version: 2 since the ⋯ went. */
 const V = 2;

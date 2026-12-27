@@ -2,7 +2,8 @@ import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "reac
 import type { AgentView } from "../agents.js";
 import type { CliSession } from "../runner/imports.js";
 import type { FolderInfo } from "../runner/workspace.js";
-import { EFFORT_LEVELS, ENGINE_EFFORT_INFO, ENGINE_NAMES, ENGINE_TOOLS, type Attachment, type EngineEffort, type EngineMode, type EngineTool, modeRefusal } from "../types.js";
+import { ENGINE_EFFORT_INFO, ENGINE_NAMES, ENGINE_TOOLS, type Attachment, type EngineEffort, type EngineMode, type EngineTool, modeRefusal } from "../types.js";
+import { useEffortLevels } from "./EngineModelPill.js";
 import { api } from "./api.js";
 import { titleFrom } from "./quick-send.js";
 // The project suggestion and Parked load after the first screen (test/client-bundle.test.ts budget).
@@ -363,7 +364,12 @@ export function Code({
   // preferredAccount), the tool's own sign-in until another is picked. Another tool starts on that.
   const [account, setAccount] = useState("");
   useEffect(() => setAccount(""), [engine]);
-  const effortLevels = (engine && EFFORT_LEVELS[engine]) || [];
+  // The picked model's levels, none while its tool hasn't said. One that model doesn't have goes back to Auto.
+  const levelsKnown = useEffortLevels(engine, model, identity);
+  const effortLevels = levelsKnown ?? [];
+  useEffect(() => {
+    if (effort && levelsKnown && !levelsKnown.includes(effort)) setEffort(null);
+  }, [effort, levelsKnown]);
   // Where it works (spec 32 section 5.1, work-in.tsx): this folder, a new worktree, a container (Friday's Docker sandbox around a
   // worktree), or another of your computers. One picker in place of the Sandbox pill, Runs on and the New branch switch; kept as the
   // last choice on this computer.
@@ -1257,7 +1263,7 @@ export function Code({
               toolState={toolState}
               machineName={machine.machine?.name}
               // It's your tool on your plan, so every level is yours to pick here.
-              effort={effortLevels.length ? { now: effort, options: effortLevels.map((e) => ({ value: e, label: ENGINE_EFFORT_INFO[e].label, title: ENGINE_EFFORT_INFO[e].blurb })), set: setEffort } : null}
+              effort={effortLevels.length ? { now: effort && effortLevels.includes(effort) ? effort : null, options: effortLevels.map((e) => ({ value: e, label: ENGINE_EFFORT_INFO[e].label, title: ENGINE_EFFORT_INFO[e].blurb })), set: setEffort } : null}
               accounts={accountChoice}
             />
             {/* Which of its accounts, for a tool with more than one on the computer: each with how much of it is used. */}

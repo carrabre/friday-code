@@ -429,8 +429,9 @@ export function ManagedLine({ ev, ctx }: { ev: SessionEvent; ctx: Ctx }) {
 export interface ClosedRow {
   sid: string;
   title: string;
-  /** brought: merged in by a Bring together (its commit); none: it changed nothing; in: its work was in the branch already. */
-  how: "brought" | "none" | "in";
+  /** brought: merged in by a Bring together (its commit); none: it changed nothing; in: its work was in the branch already;
+   * discarded: its work thrown away on the person's word. */
+  how: "brought" | "none" | "in" | "discarded";
   sha?: string;
   branch?: string;
 }
@@ -465,8 +466,8 @@ export function closedRun(events: readonly SessionEvent[], seq: number): ClosedR
     const upd = events.findLast((x) => x.seq < e.seq && x.body.type === "group.update" && x.body.sid === sid);
     const branch = e.body.note?.match(/its branch (\S+) stays/)?.[1];
     const sha = landed?.body.type === "split.combine" ? landed.body.view.sha : undefined;
-    const how: ClosedRow["how"] = landed ? "brought" : upd?.body.type === "group.update" && upd.body.files === 0 ? "none" : "in";
-    return [{ sid, title: e.body.title, how, ...(sha ? { sha: sha.slice(0, 7) } : {}), ...(branch ? { branch } : {}) }];
+    const how: ClosedRow["how"] = e.body.discarded ? "discarded" : landed ? "brought" : upd?.body.type === "group.update" && upd.body.files === 0 ? "none" : "in";
+    return [{ sid, title: e.body.title, how, ...(sha && how !== "discarded" ? { sha: sha.slice(0, 7) } : {}), ...(branch ? { branch } : {}) }];
   });
 }
 
@@ -474,21 +475,23 @@ const CLOSED_BADGE: Record<ClosedRow["how"], { text: string; tone: "success" | "
   brought: { text: "Brought in", tone: "success" },
   in: { text: "In your branch", tone: "success" },
   none: { text: "No changes", tone: "neutral" },
+  discarded: { text: "Discarded", tone: "neutral" },
 };
 
 /** One card for linked threads closed together: a row each, its commit or branch, and where its work went. */
 function ClosedCard({ rows, ts, fromName }: { rows: ClosedRow[]; ts: number; fromName: string }) {
   const one = rows.length === 1 ? rows[0]! : null;
-  const anyIn = rows.some((r) => r.how !== "none");
+  const leftNothing = rows.every((r) => r.how === "none" || r.how === "discarded");
+  const allIn = rows.every((r) => r.how !== "discarded");
   // One thread's badge already says where its work went.
   // Brought in by one commit: its sha once, in the head, not the same seven letters on every row.
   const shas = [...new Set(rows.map((r) => r.sha).filter(Boolean))];
   const shared = !one && shas.length === 1 && rows.every((r) => r.sha) ? shas[0]! : null;
-  const line = one ? "" : rows.every((r) => r.how === "none") ? "nothing to bring in" : shared ? shared : anyIn ? "their work is in this thread" : "";
+  const line = one ? "" : rows.every((r) => r.how === "none") ? "nothing to bring in" : rows.every((r) => r.how === "discarded") ? "their work was discarded" : shared ? shared : allIn ? "their work is in this thread" : "";
   return (
-    <Card as="section" className="tsp-card tsp-closed" data-none={rows.every((r) => r.how === "none") ? "" : undefined} aria-label={one ? `Closed ${one.title}` : `Closed ${rows.length} linked threads`}>
+    <Card as="section" className="tsp-card tsp-closed" data-none={leftNothing ? "" : undefined} aria-label={one ? `Closed ${one.title}` : `Closed ${rows.length} linked threads`}>
       <CardHeader
-        icon={<Icon name={rows.every((r) => r.how === "none") ? "x" : "check"} size={13} />}
+        icon={<Icon name={leftNothing ? "x" : "check"} size={13} />}
         titleAs="h4"
         title={
           <span className="tsp-head">

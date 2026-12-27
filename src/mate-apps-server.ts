@@ -1,8 +1,8 @@
 import type { MeshResult } from "./agent-mesh.js";
 import { MCP_CATALOG } from "./client/mcp-catalog.js";
-import { APP_ASKED, APP_MISSING, appsNote, APP_LEVELS, findApp, LEVEL_LABEL, toolLevel, within, type AppLevel, type MateApps, type ToolHint } from "./mate-apps.js";
+import { APP_ASKED, APP_MISSING, APP_SIGNED_OUT, appsNote, APP_LEVELS, findApp, LEVEL_LABEL, signedOut, toolLevel, within, type AppLevel, type MateApps, type ToolHint } from "./mate-apps.js";
 import { entryFor } from "./mate-setup.js";
-import { readStore, type Connection } from "./runner/connections.js";
+import { readStore, retestConnection, type Connection } from "./runner/connections.js";
 import type { Teammate } from "./teammates.js";
 
 /**
@@ -12,7 +12,7 @@ import type { Teammate } from "./teammates.js";
  */
 
 /** What the person calls an app: its directory entry's name ("Google Calendar"), or the name it was added under. */
-export const appLabel = (c: Pick<Connection, "name" | "catalog">) => (c.catalog ? MCP_CATALOG.find((e) => e.id === c.catalog)?.name : undefined) ?? c.name;
+export const appLabel = (c: Pick<Connection, "name" | "catalog" | "account">) => `${(c.catalog ? MCP_CATALOG.find((e) => e.id === c.catalog)?.name : undefined) ?? c.name}${c.account ? ` (${c.account})` : ""}`;
 
 const catalogName = (id: string) => MCP_CATALOG.find((e) => e.id === id)?.name;
 
@@ -25,7 +25,7 @@ export async function appsLineFor(apps: MateApps | undefined): Promise<string> {
     apps,
     (id) => {
       const c = servers.find((s) => s.id === id && s.enabled);
-      return c ? `${appLabel(c)} [as ${c.name}]` : null;
+      return c ? `${appLabel(c)} [as ${c.name}]${signedOut(c) ? ", signed out now" : ""}` : null;
     },
     here,
   );
@@ -55,16 +55,19 @@ export async function appToolGate(apps: MateApps | undefined): Promise<((tool: s
  * and Act (set to what it asked) and Not now / Allow; their answer comes as its next message. Refused, without a card, when the
  * app isn't connected on this computer (the person connects it first), when it has it already, or for a lane that isn't a mate.
  */
-export async function requestApp(t: Teammate | null, args: Record<string, unknown>): Promise<MeshResult> {
+export async function requestApp(t: Teammate | null, args: Record<string, unknown>, /** Looks at an app now (connections.ts retestConnection). */ look: (id: string) => Promise<Connection> = retestConnection): Promise<MeshResult> {
   if (!t) return { output: "Only a crew mate asks for apps. The person gives them on its page.", isError: true };
   const asked = typeof args.app === "string" ? args.app.trim() : "";
   if (!asked) return { output: "Say which app: its name, as the person would say it (Google Calendar, Slack, GitHub).", isError: true };
   const level: AppLevel = APP_LEVELS.includes(args.level as AppLevel) ? (args.level as AppLevel) : "read";
   const why = typeof args.why === "string" ? args.why.trim() : "";
   if (!why) return { output: "Say why, in a line the person will read: what you need it for.", isError: true };
-  if (!t.apps) return { output: "You have every app on this computer already, at Act. Use it.", isError: true };
   const servers = (await readStore().catch(() => ({ servers: [] as Connection[] }))).servers.filter((s) => s.enabled);
   const c = findApp(servers, asked, catalogName);
+  // One it has already, asked for again, means something is wrong with it: looked at now, and signed out is a card with Sign in.
+  if (c && (!t.apps || t.apps[c.id]) && signedOut(await look(c.id).catch(() => c)))
+    return { output: `${APP_SIGNED_OUT} ${appLabel(c)}'s sign-in ran out. The person sees Sign in in your chat. Do whatever doesn't need it, then end your turn: once they're signed in, a message tells you to carry on.` };
+  if (!t.apps) return { output: "You have every app on this computer already, at Act. Use it.", isError: true };
   if (!c) {
     const here = servers.map(appLabel);
     // One in the directory: a card in its chat with Connect, the sign-in opening in place (client/mate-apps.tsx). Given at the

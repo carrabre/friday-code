@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ENGINE_MODEL_INFO, ENGINE_NAMES, ungated, type EngineModelInfo, type EngineTool } from "../types.js";
+import { EFFORT_LEVELS, effortsFor, ENGINE_MODEL_INFO, ENGINE_NAMES, ungated, type EffortsByModel, type EngineEffort, type EngineModelInfo, type EngineTool } from "../types.js";
 import { EngineMark } from "./BrandMarks.js";
 import { hostApi } from "./local.js";
 import { useGates } from "./model-gates.js";
@@ -26,6 +26,8 @@ import { InlineEdit, MenuButton, type MenuItem } from "./ui.js";
  * (runner/model-lists.ts), so the list is there from the start.
  */
 const live = new Map<string, EngineModelInfo[]>();
+/** The effort levels of each tool's models, as they came with its list; a tool not in it hasn't been heard from. */
+const liveEfforts = new Map<string, EffortsByModel>();
 /** When each tool was last asked: a list older than ten minutes is asked for again as the picker shows, the one it has shown
  *  meanwhile (a bug report, 2026-11-25: Antigravity gained six models and the page kept its first list until a reload). */
 const askedAt = new Map<string, number>();
@@ -42,9 +44,10 @@ function askModels(tool: EngineTool, identity: Identity | undefined): Promise<En
   const going = asking.get(tool);
   if (going) return going;
   askedAt.set(tool, Date.now());
-  const p = hostApi<{ models: { id: string; label: string; group?: string }[] }>(identity, "/api/runner/models", { method: "POST", body: JSON.stringify({ tool }) })
+  const p = hostApi<{ models: { id: string; label: string; group?: string }[]; efforts?: EffortsByModel }>(identity, "/api/runner/models", { method: "POST", body: JSON.stringify({ tool }) })
     .then(
       (r) => {
+        liveEfforts.set(tool, r.efforts ?? {});
         // A long list comes grouped, free models first (Kilo's 322).
         const theirs = r.models.map((m) => ({ id: m.id, label: m.label, blurb: m.id, ...(m.group ? { group: m.group } : {}) }));
         if (!theirs.length) return live.get(tool) ?? null;
@@ -94,6 +97,25 @@ export function useEngineModelLists(tools: readonly EngineTool[], identity?: Ide
     };
   }, [key, identity]); // eslint-disable-line react-hooks/exhaustive-deps
   return (tool) => ungated(live.get(tool) ?? ENGINE_MODEL_INFO[tool], open);
+}
+
+/** The effort levels a tool has on one of its models: undefined until this computer has said, [] for a model with none. */
+export function effortLevelsNow(tool: EngineTool, model: string): readonly EngineEffort[] | undefined {
+  if (EFFORT_LEVELS[tool]) return EFFORT_LEVELS[tool];
+  const by = liveEfforts.get(tool);
+  return by && (effortsFor({ tool, effortsByModel: by }, model) ?? []);
+}
+/** The same for a picker, which shows them once this computer has answered. */
+export function useEffortLevels(tool: EngineTool | "", model: string, identity?: Identity): readonly EngineEffort[] | undefined {
+  const [, setN] = useState(0);
+  useEffect(() => {
+    let on = true;
+    if (tool && !EFFORT_LEVELS[tool]) void askModels(tool, identity).then(() => on && setN((n) => n + 1));
+    return () => {
+      on = false;
+    };
+  }, [tool, model, identity]);
+  return tool ? effortLevelsNow(tool, model) : [];
 }
 
 /** Whether something typed could be a model's name, for one the list does not have. */

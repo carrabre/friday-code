@@ -33,7 +33,7 @@ export interface ToolContext {
   peers?: {
     list(): Promise<string>;
     read(to: string): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
-    send(req: { to: string; agent?: string; text: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string } | { ok: false; error: string }>;
+    send(req: { to: string; agent?: string; text: string }): Promise<{ ok: true; sid: string; title: string; lane: string; name: string; held: boolean; text: string; later?: string } | { ok: false; error: string }>;
   };
   /** Plan the work for several coding agents at once (hubs.ts); the session's owner approves the plan before anything runs. */
   startHub?(goal: string): Promise<{ ok: true; id: string } | { ok: false; error: string }>;
@@ -756,6 +756,7 @@ export const messageSession: AgentTool = {
     const r = await ctx.peers.send({ to: str(args.to), agent: str(args.agent), text: str(args.text) });
     if (!r.ok) return { output: r.error, isError: true };
     await ctx.append({ type: "peer.sent", to: { sid: r.sid, title: r.title, lane: r.lane, name: r.name }, text: r.text, held: r.held });
+    if (r.later) return { output: `${r.later} Carry on with your own work.` };
     return {
       output: r.held
         ? `Sent to ${r.name} in "${r.title}". The person you work for can't steer that agent, so it waits there until someone who can lets it through. Carry on with your own work.`

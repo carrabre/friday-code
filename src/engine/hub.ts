@@ -24,6 +24,7 @@ import { CUT_SHORT, steerWaiting } from "../steer-wait.js";
 import { limitHit, planLimitHit } from "../limit-reset.js";
 import { crewPick, fitModels, routable, routeTool, stickyPick, taskTier, type ToolWindow } from "../routing.js";
 import { burn, signInOf } from "../forecast.js";
+import { PlanReadings } from "../plan-readings.js";
 import { taskKind } from "../strengths.js";
 import { missedLast, type Learned } from "../route-learning.js";
 import { repoKeyOf } from "../repo-key.js";
@@ -35,6 +36,7 @@ import type { Bus, BusMessage } from "../bus.js";
 import { allowedCommand, entriesAllow } from "../command-allow.js";
 import { can, canDriveLane, laneEffort, laneHeld, laneNextModel, pendingFor, roleOf, runOf, unreadPosts, type MeshPost, type SessionState, effortResets, initialState } from "../session/projection.js";
 import { accessCommand, laneName as nameOfLane, type SessionCore } from "../session/core.js";
+import { MESSAGE_MAX } from "../runner/output-keep.js";
 import { CUT_OFF_CHECK, cutOffBefore, handoffBrief, takeoverText, toolTakeover } from "../handoff.js";
 import { startCheckpoint } from "../rewind.js";
 import { shellSeconds } from "../runner/repo-read.js";
@@ -49,6 +51,7 @@ import { localEdition } from "../local-edition.js";
 import type { MateApps } from "../mate-apps.js";
 import { isOwnModel, ownModelParts } from "../own-model-id.js";
 import { groupBrief, groupOf } from "../groups.js";
+import { isCheckIn } from "../teammate-checkins.js";
 import { agreementsOf, agreementsText } from "../agreements.js";
 import {
   CLI_ID,
@@ -56,6 +59,7 @@ import {
   ENGINE_TOOLS,
   toolList,
   isEngineEffort,
+  cleanEfforts,
   MAIN_LANE,
   mayBorrow,
   NO_AGENT_TOOLS,
@@ -91,21 +95,21 @@ import {
 /** What every coding tool is told, whatever it works on. */
 const RULES = [
   "You are working inside a Friday session: several people watch your work live, and one of them, the driver, steers you.",
-  "Each message starts with the name of the person who sent it. Treat them as one team giving you one task.",
+  "Each message starts with the name of who sent it. Treat them as one team giving you one task.",
   // Plan, then work: the room reads the plan before the first file changes, and a wrong turn is caught there, not in a diff.
-  "Plan before you change anything: read what the task points at, then say in a few short steps what you will change and in which files (use your todo list or plan tool if you have one), and only then start.",
+  "Plan before you change anything: read what the task points at, say in a few short steps what you will change and in which files (in your todo list or plan tool if you have one), then start.",
   "Keep to the plan, and say so when it changes. A one-line fix or a question needs no plan.",
   // Arun, 2026-10-21: "look into the coding tools using sub agents ... for the tasks given to them, make it smart". In a week of
   // sessions Claude Code started six and the other tools none, so every task was read and checked one step at a time.
-  "Use your own sub-agents (Claude Code's Task tool, Codex's spawn_agent, or your tool's own) when they save time: to search or read across many places at once, to look into several possible causes side by side, to check a finished change with fresh eyes, or to run checks that don't depend on each other. Start the independent ones together, in one step. Give each a complete brief (what to find out, where to look, what to hand back, briefly, with file:line) and keep the edits to yourself, unless the pieces are separate files. Not for a small task, or for steps that wait on each other: those you just do.",
-  "You may be stopped mid-step when someone redirects you; when that happens, pick up from the newest message.",
+  "Use your own sub-agents (Claude Code's Task tool, Codex's spawn_agent, or your tool's own) when they save time: to read many places at once, look into several possible causes, check a finished change with fresh eyes, or run checks that don't depend on each other. Start the independent ones together, in one step, each with a complete brief (what to find out, where to look, what to hand back, with file:line), and keep the edits to yourself, unless the pieces are separate files. Not for a small task, or for steps that wait on each other.",
+  "Stopped mid-step by someone redirecting you, pick up from the newest message.",
   // Arun, 2026-10-20: "they need to keep going and working and stuff unless they are fully finished".
-  "Keep working until the task is completely done: don't stop halfway to report progress or to ask whether to go on. Stop only when it is finished, or for a question only a person can answer.",
+  "Keep working until the task is completely done: don't stop halfway to report progress or to ask whether to go on.",
   // Arun, 2026-12-09, spec 25 items 1 and 5: "so agentic and advanced in the coding sessions". Checked before it says done, and
   // asking only what only a person can know.
   CHECK_BEFORE_DONE,
   ASK_LESS,
-  "When a request is done, finish with a short summary of what you changed and anything the team should check.",
+  "Finish with a short summary of what you changed and anything the team should check.",
   // Answers in the chat, not in files (Arun, 2026-11-18, as Claude Code, OpenBot and DuskBot keep it).
   "Answer in the chat. Don't create documentation, report, notes, summary or plan files (*.md, README) unless someone asked for that file: findings, plans and reviews go in your reply.",
 ];
@@ -128,7 +132,7 @@ const standingNote = (...parts: string[]) => [...RULES, ...parts, MODE_RULES].jo
  * drew them unasked (Arun, 2026-12-22: "get rid of random gen ui in coding sessions"), and it was a thousand tokens of every thread.
  */
 export const SYSTEM_NOTE = standingNote(
-  "To show someone the app or a page, start its dev server in the background, then call the friday show_preview tool with its address (without that tool, write `Preview: http://localhost:PORT` on a line of its own; for an iOS app on a Mac, always `Preview: ios`), and look at a page yourself with preview_screenshot: never launch or install Chrome or another browser for it, since each opens an app on the person's computer.",
+  "To show someone the app or a page, start its dev server in the background, then call the friday show_preview tool with its address (without that tool, write `Preview: http://localhost:PORT` on a line of its own; for an iOS app on a Mac, always `Preview: ios`). Look at it yourself with preview_screenshot: never launch or install Chrome or another browser for it.",
   "Name a file as a path in backticks (`src/app.ts:42`), which opens it.",
 );
 /** A coding thread as it is just after it is made, for what one not made yet will be told (EngineHub.newThread). */
@@ -371,6 +375,8 @@ export interface RunnerParams {
   shell?: string;
   /** The effort levels its ACP tool said it offers, comma separated (EngineInfo.efforts). */
   efforts?: string;
+  /** Those of each of its models, as JSON (EngineInfo.effortsByModel). */
+  effortsByModel?: string;
   /** The tool's version, where its modes depend on it (EngineInfo.toolVersion). */
   toolVersion?: string;
   /** One of that CLI's own models. */
@@ -551,6 +557,15 @@ function cleanDirs(raw: unknown): string[] {
   return [...new Set(raw.filter((d): d is string => typeof d === "string" && d.length > 0 && d.length <= 400 && !/[\x00-\x1f]/.test(d)))].slice(0, 8);
 }
 
+
+/** JSON off the wire, or null when it isn't any. */
+const jsonOr = (v: string | undefined): unknown => {
+  try {
+    return v ? JSON.parse(v) : null;
+  } catch {
+    return null;
+  }
+};
 export class EngineHub {
   private hosts = new Map<string, LaneHost>();
   /**
@@ -762,9 +777,19 @@ export class EngineHub {
     this.hosts.get(`${sid}|${lane}`)?.terminal.close();
   }
 
-  /** The usage windows of the tool on `lane`, as its runner last read them; none when it hasn't said or isn't here. */
-  usage(sid: string, lane: string): ToolWindow[] {
-    return this.hosts.get(`${sid}|${lane}`)?.windows ?? [];
+  /** The usage windows of the tool on `lane`, as its runner last read them; none when it hasn't said, isn't here, or isn't `tool`. */
+  usage(sid: string, lane: string, tool?: string): ToolWindow[] {
+    const h = this.hosts.get(`${sid}|${lane}`);
+    return h && (!tool || h.info.tool === tool) ? this.plans.of(h.info) : [];
+  }
+  /** What each sign-in's plan last stood at, whichever lane said it (plan-readings.ts). */
+  readonly plans = new PlanReadings();
+  /** The tool on `lane` asked what its plan stands at now; false when it isn't here, or isn't `tool`. At most every few minutes for one plan. */
+  lookAgain(sid: string, lane: string, tool: string): boolean {
+    const h = this.hosts.get(`${sid}|${lane}`);
+    if (!h || h.info.tool !== tool) return false;
+    if (this.plans.due(h.info)) h.sendRaw({ kind: "limits" });
+    return true;
   }
 
   async readRepo(sid: string, req: RepoCall, lane?: string, by?: string, forPerson?: string | null): Promise<{ output: string; where?: { host: string; cwd: string; branch?: string } } | null> {
@@ -1054,6 +1079,7 @@ export class EngineHub {
       ...(p.computer && /^[0-9a-f]{16}$/.test(p.computer) ? { computer: p.computer } : {}),
       ...(p.shell ? { shell: p.shell.slice(0, 20) } : {}),
       ...(p.efforts && p.efforts.split(",").some(isEngineEffort) ? { efforts: [...new Set(p.efforts.split(",").filter(isEngineEffort))] } : {}),
+      ...((by) => (by && Object.keys(by).length ? { effortsByModel: by } : {}))(cleanEfforts(jsonOr(p.effortsByModel))),
       ...(p.toolVersion ? { toolVersion: p.toolVersion.slice(0, 40) } : {}),
       ...(p.model ? { model: p.model.slice(0, 60) } : {}),
       ...(p.account ? { account: { id: p.account.slice(0, 40), label: (p.accountLabel || p.account).slice(0, 40) } } : {}),
@@ -1097,6 +1123,7 @@ export class EngineHub {
       setTimeout(() => this.droppedAt.get(key) === at && this.droppedAt.delete(key), offlineGraceMs() + 5_000).unref?.();
     }, resumeId && from && !imported ? { id: resumeId, title: (p.resumeTitle || "an earlier session").slice(0, 120), tool: from } : null, this.brief ? (l, task) => this.brief!(p.sid, l, task) : null, this.learned);
     host.selfCheckpoint = (p.caps ?? "").split(",").includes("checkpoint");
+    host.plans = this.plans;
     host.steers = (p.caps ?? "").split(",").includes("steer");
     host.acks = (p.caps ?? "").split(",").includes("ended");
     // Settled before the host listens: a message arriving meanwhile would otherwise start the turn again first.
@@ -1123,7 +1150,7 @@ export class EngineHub {
     await host.start();
     const laneName = lane === MAIN_LANE ? "Main" : (state.lanes.find((l) => l.id === lane)?.name ?? lane);
     // And how hard it thinks, so the CLI kept warm for the first turn is started with the flag that turn will carry.
-    const effort = effortReset ? undefined : laneEffort(state, lane, tool);
+    const effort = effortReset ? undefined : laneEffort({ ...state, engines: { ...state.engines, [lane]: { ...info, online: true, sinceSeq: r.seq } }, nextModels: {} }, lane, tool);
     const attached: Record<string, unknown> = { kind: "attached", lane, laneName, once: true, ...(imported ? { imported: true } : {}), ...(system ? { system } : {}), ...(effort ? { effort } : {}) };
     if (host.work) attached.work = true;
     // A crew mate's apps, so the CLI kept warm for its first turn is started with only those (mate-apps.ts).
@@ -1216,6 +1243,7 @@ class LaneHost {
   private rerun = false;
   private closed = false;
   private turn: { id: string; resolve: (r: TurnEnd) => void } | null = null;
+  private turnAt = 0;
   /** Its tool in its own terminal, and the turns taken there (lane-terminal.ts). */
   readonly terminal: LaneTerminal;
   private terminalSide(): LaneSide {
@@ -1231,6 +1259,7 @@ class LaneHost {
       take: (id) =>
         new Promise((resolve) => {
           this.turn = { id, resolve };
+          this.turnAt = Date.now();
           this.draft = "";
           this.stopSent = false;
           this.idle.cancel();
@@ -2487,6 +2516,7 @@ class LaneHost {
     }
     return new Promise((resolve) => {
       this.turn = { id, resolve };
+      this.turnAt = Date.now();
       this.draft = "";
       this.stopSent = false;
       this.cutSent = false;
@@ -2518,11 +2548,9 @@ class LaneHost {
 
   /** The tool's limits as its runner last read them (see onRunner), and the last shadow pick said in the log. */
   private toolWindows: ToolWindow[] = [];
+  /** The hub's (EngineHub.plans): every lane of a sign-in tells the others through it. */
+  plans: PlanReadings | null = null;
   private shadowed = "";
-  /** Its tool's usage windows as last read, for who gets work next (agent-mesh: one nearly out comes last). */
-  get windows(): ToolWindow[] {
-    return this.toolWindows;
-  }
 
   /**
    * The model Auto would run this turn on (routing.ts), logged beside the one that runs, when that changes. Nothing changes for
@@ -2594,9 +2622,9 @@ class LaneHost {
     // The repo this lane is on, for what runs on it have shown; and whether the last run here missed, which sends the next one up.
     const repo = repoKeyOf({ url: this.info.repo ?? null, github: this.info.repo && /^[\w.-]+\/[\w.-]+$/.test(this.info.repo) ? this.info.repo : null }, this.info.cwd)?.key;
     const missed = missedLast(events, this.lane, text);
-    // A crew mate takes the cheapest model with room (crewPick), stepping up only after a miss or for heavy work.
+    // A crew mate takes the usual pick for work it is given, and the cheapest for its routines, check-ins and wakes (crewPick).
     const kind = taskKind(text);
-    const pick = state.options.team ? crewPick(tool, t.tier, t.why, this.toolWindows, learned, { ...(repo ? { repo } : {}), kind, ...(missed && current ? { missedOn: current } : {}) }) : stickyPick(tool, t.tier, t.why, { windows: this.toolWindows, learned, current, contextTokens, ...(repo ? { repo } : {}), kind, missed });
+    const pick = state.options.team ? crewPick(tool, t.tier, t.why, this.toolWindows, learned, { ...(repo ? { repo } : {}), kind, ...(missed && current ? { missedOn: current } : {}), look: isCheckIn(text) || text.startsWith("[Friday] Woken: ") }) : stickyPick(tool, t.tier, t.why, { windows: this.toolWindows, learned, current, contextTokens, ...(repo ? { repo } : {}), kind, missed });
     if (!pick) return undefined;
     const said = `${pick.model}|${pick.effort ?? ""}|${t.tier}|${missed ? "missed" : ""}`;
     if (pick.model !== this.autoOn || said !== this.shadowed) {
@@ -2643,10 +2671,11 @@ class LaneHost {
     // The tool's limits as its runner just read them, for routing (routing.ts). Kept here only: they are the machine's, not the log's.
     if (m.kind === "limits" && Array.isArray(m.windows)) {
       this.toolWindows = (m.windows as Record<string, unknown>[]).slice(0, 12).flatMap((w): ToolWindow[] =>
-        w && typeof w.kind === "string" ? [{ kind: w.kind.slice(0, 40), ...(typeof w.label === "string" ? { label: w.label.slice(0, 60) } : {}), usedPercent: typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetsAt: typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? w.resetsAt : null }] : [],
+        w && typeof w.kind === "string" ? [{ kind: w.kind.slice(0, 40), ...(typeof w.label === "string" ? { label: w.label.slice(0, 60) } : {}), usedPercent: typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetsAt: typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? w.resetsAt : null, ...(typeof w.age === "number" && w.age >= 0 ? { at: Date.now() - w.age } : {}) }] : [],
       );
       // And to the burn rate of its sign-in, which forecasts and the move ahead of a limit read (forecast.ts, limit-ahead.ts).
       const key = signInOf(this.info);
+      this.plans?.read(this.info, this.toolWindows);
       if (key) burn.read(key, this.toolWindows, Date.now(), { sid: this.sid, lane: this.lane, host: this.info.hostId, tool: this.info.tool! });
       return;
     }
@@ -2769,6 +2798,7 @@ class LaneHost {
       this.questions.clear();
       const outcome = m.outcome === "stopped" || m.outcome === "error" ? m.outcome : "done";
       const end = { outcome, ...(typeof m.error === "string" ? { error: m.error } : {}) } as TurnEnd;
+      this.plans?.ended(this.info, end, this.turnAt);
       // Stopped partway through its answer: what it had written stays, said as cut short, ahead of anything the next turn says.
       // Or ended by an error partway through it (an API that gave up mid-answer, a limit hit while writing): a tool says a block
       // whole only once it is written, so what was streamed of it would otherwise go (Arun, 2026-10-28: "iron everything").
@@ -3198,7 +3228,7 @@ function cleanBody(raw: unknown): EventBody | null {
       c && typeof c.id === "string" && typeof c.name === "string" ? [{ id: s(c.id, 120), name: s(c.name, 120), arguments: s(c.arguments, 8000) }] : [],
     );
     const reasoning = Array.isArray(b.reasoning) ? b.reasoning.slice(0, 10).map((r: any) => ({ type: "reasoning.text", text: s(r?.text, MAX_TEXT) })) : undefined;
-    const text = s(b.text, MAX_TEXT);
+    const text = s(b.text, MESSAGE_MAX);
     if (!text && !toolCalls.length && !reasoning?.length) return null;
     return { type: "agent.message", text, toolCalls, ...(reasoning?.length ? { reasoning } : {}) };
   }
@@ -3262,6 +3292,7 @@ function cleanBody(raw: unknown): EventBody | null {
     const item = s(b.item, MAX_ITEM);
     return item ? { type: "guard.refused", item, why: s(b.why, 300) } : null;
   }
+  if (b.type === "engine.efforts") return ((models) => (models ? { type: "engine.efforts", models } : null))(cleanEfforts(b.models));
   if (b.type === "effort.skipped") return isEngineEffort(b.effort) ? { type: "effort.skipped", effort: b.effort } : null;
   if (b.type === "account.switched") {
     const acct = (v: any) => (v && typeof v.id === "string" && v.id ? { id: s(v.id, 40), label: s(v.label, 40) || s(v.id, 40) } : null);
@@ -3296,7 +3327,9 @@ function cleanBody(raw: unknown): EventBody | null {
     });
     // Names only, as many as a commit takes (see folder.commit).
     const more = (Array.isArray(b.more) ? b.more : []).slice(0, 500).flatMap((p: unknown) => (typeof p === "string" && p ? [s(p, 400)] : []));
-    return { type: "agent.diff", base: s(b.base, 64), files, ...(more.length ? { more } : {}) };
+    const whole = (n: unknown) => Math.max(0, Math.floor(Number(n)) || 0);
+    const rest = (b.rest ?? {}) as Record<string, unknown>;
+    return { type: "agent.diff", base: s(b.base, 64), files, ...(more.length ? { more } : {}), ...(more.length && b.rest ? { rest: { files: whole(rest.files), add: whole(rest.add), del: whole(rest.del) } } : {}) };
   }
   return null;
 }

@@ -1,5 +1,5 @@
 import { issueRef, prRef } from "./github-issue.js";
-import { EFFORT_LEVELS, ENGINE_TOOLS, isEngineEffort, type EngineEffort, type EngineMode, type EngineTool, type IssueRef, type PrRef } from "./types.js";
+import { ENGINE_TOOLS, takesEffort, type EngineEffort, type EngineMode, type EngineTool, type IssueRef, type PrRef } from "./types.js";
 
 /**
  * Run later (Arun, 2026-11-20, Code <-> Agents: "Tonight from the IDE: queue a task from Code to run overnight (or at a time), with the
@@ -101,7 +101,7 @@ export function cleanLater(input: Record<string, unknown>, now = Date.now()): { 
   const tool = input.tool as EngineTool;
   const account = str(input.account, 60);
   if (account && !/^[\w.@-]+$/.test(account)) return { ok: false, error: "That account isn't one this computer has." };
-  const effort = isEngineEffort(input.effort) && EFFORT_LEVELS[tool]?.includes(input.effort) ? input.effort : undefined;
+  const effort = takesEffort(tool, input.effort) ? input.effort : undefined;
   const issue = issueRef(input.issue);
   const pr = prRef(input.pr);
   const named = str(input.title, 120);

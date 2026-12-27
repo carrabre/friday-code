@@ -424,6 +424,8 @@ export const HIDDEN = new Set<string>([
   "wake.cancelled",
   // Counts, for the Usage panel and page: what a turn used, and what a hand-off carried.
   "agent.usage",
+  // The effort levels its tool's models have: the picker shows them.
+  "engine.efforts",
   "context.carried",
   // Said on the run it came before, under its reply (RunMeta): a row of its own would cut the run's block in two.
   "context.compacted",
@@ -445,6 +447,14 @@ export const HIDDEN = new Set<string>([
   // An agent's answer to another's question is drawn under the question; the asker stopping waiting is in that card's note.
   "mesh.replied",
   "mesh.unwaited",
+  // A message a guard held back: drawn as the message itself, once it is handed over.
+  "mesh.held",
+  "mesh.released",
+  // Stop all: each agent that was at work says it was stopped; the idle ones have nothing to say.
+  "crew.stopped",
+  // A crew mate asking to go on with another tool, and its answer: its card at the chat's foot has both (mate-switch-cards.tsx).
+  "teammate.switchask",
+  "teammate.switchanswered",
   // Who has read an update is said on the update's card.
   "mesh.read",
   // A board task moving is shown on the board's card, live.
@@ -843,8 +853,9 @@ export function group(events: SessionEvent[], streaming: boolean | ReadonlySet<s
       if (!(ev.body as Extract<EventBody, { type: "mate.note" }>).held) items.push({ kind: "event", ev });
       continue;
     }
-    // An offer of work is a card of its own under its message, not under the reply before it.
-    if (t === "mate.suggestion" && (ev.body as Extract<EventBody, { type: "mate.suggestion" }>).kind === "offer") {
+    // An offer of work made between turns goes under its message (mate.note), not under the reply before it; one made in a turn is a
+    // row of that turn's reply, as its other suggestions are.
+    if (t === "mate.suggestion" && (ev.body as Extract<EventBody, { type: "mate.suggestion" }>).kind === "offer" && !runs.get(lane)) {
       items.push({ kind: "event", ev });
       continue;
     }

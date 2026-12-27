@@ -2,10 +2,11 @@ import { GitHubConnect } from "./GitHubConnect.js";
 import { GitLabConnect } from "./GitLabConnect.js";
 import { MachineBadge } from "./MachineBadge.js";
 import { pickedMachine, useMachine } from "./local.js";
-import { ComputerUseRow } from "./ComputerUse.js";
+import { ComputerUseRow, FOLDERS_HELP } from "./ComputerUse.js";
 import { isLocal } from "./edition.js";
 import type { Identity } from "./storage.js";
 import { AutoUpdateRow, IdleCompactRow, KeepAwakeSetRow } from "./settings/rows.js";
+import { ClaudeSettingsRow } from "./settings/claude-settings.js";
 import { SetRow, SetSection, Status } from "./settings/kit.js";
 import { toolsReady } from "./tool-meters.js";
 import { Switch } from "./settings-kit.js";
@@ -34,6 +35,7 @@ export function CodingToolsSection({ identity }: { identity: Identity }) {
         <div className="set-card2">
           <AutoUpdateRow identity={identity} />
           <IdleCompactRow identity={identity} />
+          {machine.tools.some((t) => t.tool === "claude" && t.path) && <ClaudeSettingsRow identity={identity} refresh={refresh} />}
         </div>
       )}
       {/* Its own cards (design A), so no card around them; one card while there's no computer to list. */}
@@ -97,7 +99,7 @@ export function PermissionsRows({ identity }: { identity: Identity }) {
       label="Let agents use the screen"
       setting="computer-use"
       sub={isLocal() ? "Friday's runner isn't answering yet." : "Open Friday on the computer agents run on to choose what they may do there."}
-      help="Agents work in the folders you give them. What each session may do without asking is chosen in the box you start it from."
+      help={FOLDERS_HELP}
     />
   );
 }

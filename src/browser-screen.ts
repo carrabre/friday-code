@@ -29,6 +29,10 @@ export interface SignInAsk {
   parked?: boolean;
   /** asked: the card is up; open: the person has the page to sign in; signed and skipped: answered. */
   state: "asked" | "open" | "signed" | "skipped";
+  /** Friday is typing the person's login into the page now (browser-logins.ts). */
+  busy?: boolean;
+  /** Why the last try didn't get in, for the card. */
+  said?: string;
 }
 
 /** What the screen's buttons and the chat's sign-in card read (GET /api/sessions/:sid/screen). */
@@ -222,6 +226,23 @@ export function openSignIn(sid: string, lane: string): boolean {
   s.signin.state = "open";
   s.hold = { by: "person", at: Date.now() };
   return true;
+}
+
+/** The card's login is being typed (browser-logins.ts): the page is held as when the person has it. False when it was answered already. */
+export function fillingSignIn(sid: string, lane: string): SignInAsk | null {
+  const s = screens.get(keyOf(sid, lane));
+  if (!s?.signin || s.signin.busy || (s.signin.state !== "asked" && s.signin.state !== "open")) return null;
+  s.signin.busy = true;
+  delete s.signin.said;
+  return s.signin;
+}
+
+/** It didn't get in, or the site wants something else now (`kind`): the card stays up and says so, the mate goes on waiting. */
+export function signInStuck(sid: string, lane: string, ask: SignInAsk, said: string, kind?: HandOverKind): void {
+  delete ask.busy;
+  if (screens.get(keyOf(sid, lane))?.signin !== ask) return;
+  if (kind) ask.kind = kind;
+  if (said) ask.said = said;
 }
 
 /** Skip this step: no sign-in, the mate carries on without that step. */

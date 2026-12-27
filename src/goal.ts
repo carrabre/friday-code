@@ -45,6 +45,20 @@ export interface GoalEvidence {
   commands: { command: string; ok: boolean }[];
   /** Whether it asked a person something and stopped. */
   waiting: boolean;
+  /** The page it opened in the person's Preview last, which no command shows. Not the iOS app: that is asked for before it is built. */
+  shown?: string;
+  /** The pages it was given a picture of. */
+  looked?: string[];
+}
+
+/** What a run opened in the Preview and looked at, for its judge. */
+export function shownIn(run: readonly SessionEvent[]): Pick<GoalEvidence, "shown" | "looked"> {
+  const open = run.findLast((e) => e.body.type === "preview.asked" && !!e.body.url);
+  const given = new Set(run.flatMap((e) => (e.body.type === "tool.result" && !e.body.isError ? [e.body.callId] : [])));
+  const looked = run.flatMap((e) =>
+    e.body.type !== "agent.message" ? [] : e.body.toolCalls.flatMap((c) => (/preview_screenshot$/.test(c.name) && given.has(c.id) ? [/"url"\s*:\s*"([^"]+)"/.exec(c.arguments)?.[1] ?? "a page"] : [])),
+  );
+  return { ...(open?.body.type === "preview.asked" && open.body.url ? { shown: open.body.url } : {}), ...(looked.length ? { looked: [...new Set(looked)].slice(-5) } : {}) };
 }
 
 /** The turn that ended at `endSeq` on this lane, as the judge needs it; null when there is no such turn. */
@@ -67,6 +81,7 @@ export function goalEvidence(events: SessionEvent[], state: SessionState, lane: 
     tests: receipt.tests,
     commands: receipt.commands.map((c) => ({ command: c.command, ok: c.ok })),
     waiting: !!(state.asks[lane] || state.openQuestions[lane] || state.approvals[lane]),
+    ...shownIn(run),
   };
 }
 
@@ -84,6 +99,9 @@ Answer with JSON only, nothing before or after, in this shape:
     `Test commands in this turn: ${ev.tests === "pass" ? "ran and passed" : ev.tests === "fail" ? "ran and FAILED" : "none ran"}.`,
     `Commands the agent ran:\n${commands}`,
     `Files it changed:\n${files}`,
+    // 2026-12-26: not told, it held finished page work twice a turn for a screenshot no tool there could take.
+    ev.shown ? `Opened in the Preview panel beside the person's chat: ${ev.shown}. Being shown the page is met by that, unless the commands or its own words say the page isn't serving. Ask for a screenshot only when the goal itself asks for one.` : "",
+    ev.looked ? `Pages it took a picture of and looked at: ${ev.looked.join(", ")}` : "",
     `What it said at the end:\n${ev.answer ? ev.answer.slice(0, 6000) : "(nothing)"}`,
   ]
     .filter(Boolean)

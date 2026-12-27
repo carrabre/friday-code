@@ -113,5 +113,9 @@ div[data-slot="session.feed"][role="log"] > button[aria-label="Go to the latest 
 /* A commit named in the chat, pressed (CommitPeek.tsx, 2026-12-10): its changes in a dialog wide enough for a diff, scrolling inside. */
 .commit-peek { width: min(880px, 92vw); max-width: none; max-height: 84vh; display: flex; flex-direction: column; }
 .commit-peek-files { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; }
+/* The list scrolls and each file keeps its height: left to shrink, 43 of them were 43 thin lines (issue #70). */
+.commit-peek-files > * { flex: none; }
+.commit-peek-files > .rsp-diff + .rsp-diff { margin-top: 0; }
+.commit-peek-more { margin: 0; padding: 2px 2px 4px; }
 /* A pull request or an issue named in an answer (AnswerParts RefLink, 2026-12-10): a link in the sentence's own type and size. */
 .ans-ref { font: inherit; padding: 0; vertical-align: baseline; }

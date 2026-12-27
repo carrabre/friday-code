@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Redis } from "ioredis";
@@ -72,7 +72,12 @@ export interface CrewSnapshot {
   /** Files left behind, and why (too big, too many). */
   skipped: string[];
   summary: MoveSummary;
+  /** The mates' connected apps with their sign-ins (runner/connections.ts), when the person said they go too. Never a coding tool's. */
+  apps?: CarriedApp[];
 }
+
+/** A connected app as it is carried: the whole of its record, sign-in included. Only ever inside a snapshot, through the SSH tunnel. */
+export type CarriedApp = { id: string; name: string } & Record<string, unknown>;
 
 /** Keys that are a session's own but only this process's (a runner's lease, who is looking): never carried. */
 const EPHEMERAL = /:(?:runner(?::.*)?|presence|bus)$/;
@@ -142,23 +147,43 @@ export async function writeRows(redis: Redis, rows: readonly DumpRow[]): Promise
   }
 }
 
-/** Folders never carried inside a mate's folder: what a build or a package manager makes, and git's own. */
-const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", ".venv", "__pycache__", ".cache", "target"]);
+/** Folders never carried inside a mate's folder: what a package manager or a tool makes again by itself. */
+const SKIP_DIRS = new Set(["node_modules", ".next", ".venv", "__pycache__", ".cache"]);
+/** What a build makes, beside a project's own file: in any other folder it is a mate's work under a common name. */
+const BUILT = new Set(["dist", "build", "target"]);
+const PROJECT = /^(package\.json|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|pyproject\.toml|go\.mod|CMakeLists\.txt|Makefile)$/;
+/** Keys and sign-ins, which stay on the computer they belong to. */
+const PRIVATE = /(^|\/)(\.(ssh|aws|gnupg|kube)|\.codex\/auth\.json|\.claude\/\.credentials\.json|\.netrc)$/;
 export const FILE_MAX = 25 * 1024 * 1024;
-export const FILES_MAX = 400 * 1024 * 1024;
+/** Kept well under the longest string Node can hold (about 512 MB): the files go in one, a third larger, with the crew's logs. */
+export const FILES_MAX = 250 * 1024 * 1024;
+
+/** A folder that is the home folder, or one it is in: everything the person has, not a mate's own. */
+export function holdsHome(folder: string, home: string): boolean {
+  const flat = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return !!folder && `${flat(home)}/`.startsWith(`${flat(folder)}/`);
+}
 
 /** One folder's files, read for a move: links and the folders above left out, each file and the whole capped. */
 export async function packFolder(dir: string, as: { root: MoveFile["root"]; base: string }, budget: { left: number; skipped: string[]; count: number }): Promise<MoveFile[]> {
   const out: MoveFile[] = [];
+  /** Said, never passed over: what can't be read here won't be there. One gone since it was listed is just gone. */
+  const unread = (p: string) => (e: NodeJS.ErrnoException) => (e.code !== "ENOENT" && budget.skipped.push(`${p} (couldn't be read)`), null);
   const walk = async (d: string): Promise<void> => {
-    const names = await readdir(d).catch(() => [] as string[]);
+    const names = (await readdir(d).catch(unread(d))) ?? [];
     for (const n of names.sort()) {
       if (n === ".DS_Store") continue;
       const full = path.join(d, n);
-      const st = await lstat(full).catch(() => null);
+      const st = await lstat(full).catch(unread(full));
       if (!st || st.isSymbolicLink()) continue;
+      if (PRIVATE.test(full.split(path.sep).join("/"))) {
+        budget.skipped.push(`${full} (keys and sign-ins stay)`);
+        continue;
+      }
       if (st.isDirectory()) {
-        if (!SKIP_DIRS.has(n)) await walk(full);
+        if (SKIP_DIRS.has(n)) continue;
+        if (n === ".git" || (BUILT.has(n) && names.some((x) => PROJECT.test(x)))) budget.skipped.push(`${full} (${n === ".git" ? "a repository's history" : "what a build made"})`);
+        else await walk(full);
         continue;
       }
       if (!st.isFile()) continue;
@@ -171,7 +196,7 @@ export async function packFolder(dir: string, as: { root: MoveFile["root"]; base
         budget.skipped.push(`${full} (the move is full)`);
         continue;
       }
-      const bytes = await readFile(full).catch(() => null);
+      const bytes = await readFile(full).catch(unread(full));
       if (!bytes) continue;
       budget.left -= bytes.length;
       budget.count++;
@@ -199,7 +224,20 @@ export async function unpackFiles(files: readonly MoveFile[], roots: { home: str
     const to = fileTarget(f, roots, map);
     if (!to) continue;
     await mkdir(path.dirname(to), { recursive: true });
-    await writeFile(to, Buffer.from(f.data, "base64"), { mode: f.mode && f.mode & 0o600 ? f.mode : 0o644 });
+    const put = (at: string) => writeFile(at, Buffer.from(f.data, "base64"), { mode: f.mode && f.mode & 0o600 ? f.mode : 0o644 });
+    await put(to).catch(async (e: NodeJS.ErrnoException) => {
+      if (e.code !== "EACCES" && e.code !== "EPERM") throw e;
+      // One kept read-only here: written beside it first, then put in its place, so it is never without either.
+      const by = `${to}.friday-in`;
+      try {
+        await put(by);
+        await chmod(to, 0o644).catch(() => {});
+        await rename(by, to);
+      } catch (x) {
+        await rm(by, { force: true }).catch(() => {});
+        throw x;
+      }
+    });
     n++;
   }
   return n;
@@ -348,6 +386,10 @@ export interface MovePlan {
   /** It has a crew of its own already, that the move replaces. */
   replaces: number;
   summary: MoveSummary;
+  /** The connected apps its mates use, by name: their sign-ins go along when the person says so. */
+  apps?: string[];
+  /** Those that have to be connected again there, by name. */
+  again?: string[];
 }
 
 /**
@@ -377,7 +419,7 @@ export function movePlan(s: MoveSummary, host: HostCheck, o: { ssh: string; from
     if (host.exists[there] === true) continue;
     folders.push({ path: p, mates, suggest: there });
   }
-  const replaces = host.crew && host.crew.mates > 0 && host.crew.where !== "gone" ? host.crew.mates : 0;
+  const replaces = host.crew && host.crew.mates > 0 && host.crew.where !== "gone" && host.crew.where !== "taking" ? host.crew.mates : 0;
   return { tools, unsure, folders, replaces, summary: s };
 }
 
@@ -385,13 +427,17 @@ export function movePlan(s: MoveSummary, host: HostCheck, o: { ssh: string; from
  * Where the crew lives, as each computer keeps it (crew-home.ts), and the only moves between: this computer's crew runs only
  * while it is "here". Moving, it stops here first; it is "host" once the other computer has it running. Coming back, the other
  * computer stops it first ("gone" there) and only then is it "here" again. A move that fails on the way puts it back as it was.
+ * "taking" is a crew only partly written here: said before the first of it is, so a computer that stops halfway doesn't come back
+ * running half a crew that the other one is running whole (2026-12-26).
  */
 export type CrewHome =
-  | { where: "here"; came?: { from: string; id: string; at: number; /** The folders the person mapped on the way here, undone on the way back. */ map?: Record<string, string | null> } }
+  | { where: "here"; came?: { from: string; id: string; at: number; /** The folders the person mapped on the way here, undone on the way back. */ map?: Record<string, string | null>; /** Connected apps the move added here, taken off again when the crew leaves. */ apps?: string[] } }
+  | { where: "taking"; from: string; id: string; at: number }
   | { where: "moving"; host: HostRef; id: string; wasPaused: boolean; since: number }
   | { where: "host"; host: HostRef; id: string; wasPaused: boolean; since: number; crew?: { mates: number } }
   | { where: "back"; host: HostRef; id: string; wasPaused: boolean; since: number }
-  | { where: "gone"; to: string; at: number };
+  /** `id`, `map`, `apps` and `paused` are kept so a hand-over that has to be done again is the same one. */
+  | { where: "gone"; to: string; at: number; id?: string; map?: Record<string, string | null>; apps?: string[]; paused?: boolean };
 
 export interface HostRef {
   id: string;
@@ -406,14 +452,15 @@ export type HomeEvent =
   | { type: "back"; at: number }
   | { type: "back-done" }
   | { type: "back-failed" }
-  | { type: "came"; from: string; id: string; at: number; map?: Record<string, string | null> }
-  | { type: "left"; to: string; at: number };
+  | { type: "taking"; from: string; id: string; at: number }
+  | { type: "came"; from: string; id: string; at: number; map?: Record<string, string | null>; apps?: string[] }
+  | { type: "left"; to: string; at: number; paused?: boolean };
 
 /** The next place, or why that step can't be taken from here. */
 export function nextHome(h: CrewHome, e: HomeEvent): CrewHome | { error: string } {
   switch (e.type) {
     case "move":
-      if (h.where !== "here") return { error: h.where === "gone" ? "This crew moved to another computer." : "The crew isn't on this computer." };
+      if (h.where !== "here") return { error: h.where === "gone" ? "This crew moved to another computer." : h.where === "taking" ? "This computer is still taking a crew in." : "The crew isn't on this computer." };
       return { where: "moving", host: e.host, id: e.id, wasPaused: e.wasPaused, since: e.at };
     case "moved":
       if (h.where !== "moving") return { error: "No move is under way." };
@@ -430,13 +477,15 @@ export function nextHome(h: CrewHome, e: HomeEvent): CrewHome | { error: string 
     case "back-failed":
       if (h.where !== "back") return { error: "The crew isn't on its way back." };
       return { where: "host", host: h.host, id: h.id, wasPaused: h.wasPaused, since: h.since };
+    case "taking":
     case "came":
       // A crew sent here: whatever this computer had is replaced (the person said so before the move).
       if (h.where === "moving" || h.where === "host" || h.where === "back") return { error: "This computer's own crew is on another computer. Bring it back first." };
-      return { where: "here", came: { from: e.from, id: e.id, at: e.at, ...(e.map && Object.keys(e.map).length ? { map: e.map } : {}) } };
+      if (e.type === "taking") return { where: "taking", from: e.from, id: e.id, at: e.at };
+      return { where: "here", came: { from: e.from, id: e.id, at: e.at, ...(e.map && Object.keys(e.map).length ? { map: e.map } : {}), ...(e.apps?.length ? { apps: e.apps } : {}) } };
     case "left":
       if (h.where !== "here") return { error: "The crew isn't on this computer." };
-      return { where: "gone", to: e.to, at: e.at };
+      return { where: "gone", to: e.to, at: e.at, ...(h.came ? { id: h.came.id, ...(h.came.map ? { map: h.came.map } : {}), ...(h.came.apps ? { apps: h.came.apps } : {}) } : {}), ...(e.paused ? { paused: true } : {}) };
   }
 }
 

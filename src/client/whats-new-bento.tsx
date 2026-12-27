@@ -93,6 +93,55 @@ const CAPTAIN = "v2:Ivy-7";
 const tick = <span className="wnb-mk ok" aria-hidden="true"><Icon name="check" size={9} /></span>;
 
 function Art({ art }: { art: BentoArt }) {
+  // 0.4.25 ("Say it. Ship it."): the Factory's map from what you say to your yes, a crew mate's offer, the screen lock's switch and what it
+  // refuses, what a fix costs before and now, two tools' own effort levels. As the cover draws them (HQ release-covers/0.4.25).
+  if (art === "factory")
+    return (
+      <div className="wnb-card wnb-fac">
+        <div className="wnb-fn wnb-say"><b>Say what to build</b><p className="said">Let people save items for later</p></div>
+        <i className="wnb-wire first" />
+        <div className="wnb-fn wnb-build">
+          <b>Build features</b>
+          <div className="wnb-chain"><span><EngineMark tool="claude" size={13} /></span><i /><span className="now"><EngineMark tool="claude" size={13} /></span><i /><span><Icon name="flask" size={13} /></span><i /><span><EngineMark tool="codex" size={13} /></span></div>
+        </div>
+        <i className="wnb-wire dash" />
+        <div className="wnb-fn wnb-yes"><b><Icon name="user" size={12} />You say yes</b><p>Then it merges</p></div>
+        <span className="wnb-learns">Learns from what you correct</span>
+      </div>
+    );
+  if (art === "offers")
+    return (
+      <div className="wnb-card wnb-offer">
+        <div className="wnb-who"><BlobFace seed={CAPTAIN} size={20} />Ivy <span>offers</span></div>
+        <p>Board call at 11. Want a one-page brief before it?</p>
+        <div><i className="go">Yes, do it</i><i>Not now</i></div>
+      </div>
+    );
+  if (art === "lockscreen")
+    return (
+      <div className="wnb-card wnb-rows wnb-lock">
+        <div className="wnb-line"><Icon name="shield" size={12} /><b>Lock the screen</b><i className="wnb-sw" /></div>
+        <div className="wnb-line"><Icon name="monitor" size={12} /><span>See your screen</span><em className="no">Refused</em></div>
+        <div className="wnb-line"><Icon name="pointer" size={12} /><span>Use the mouse</span><em className="no">Refused</em></div>
+        <div className="wnb-line">{tick}<span>Build and test</span></div>
+      </div>
+    );
+  if (art === "lighter")
+    return (
+      <div className="wnb-card wnb-less">
+        <b>20%<small>less used</small></b>
+        <div><span>Before</span><i /></div>
+        <div><span>Now</span><i className="now" /></div>
+      </div>
+    );
+  if (art === "efforts")
+    return (
+      <div className="wnb-card wnb-eff">
+        {([["Antigravity", 2], ["Grok", 0]] as const).map(([tool, on]) => (
+          <div key={tool}><b>{tool}<em>Effort</em></b><p>{["Auto", "Low", "High"].map((l, i) => <span key={l} className={i === on ? "on" : undefined}>{l}</span>)}</p></div>
+        ))}
+      </div>
+    );
   // 0.4.24 ("Design it. Build it."): the Design page's chat, canvas and controls, the Models page's limits, local model and key, a plan
   // gone on with, a step cut short by a message, the sidebar's threads by project. As the cover draws them (HQ release-covers/0.4.24).
   if (art === "design")

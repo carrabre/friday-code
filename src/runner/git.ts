@@ -8,7 +8,7 @@ import { branchForTitle } from "../workspace-model.js";
 import type { GithubLook } from "../automations.js";
 import path from "node:path";
 import nodePath from "node:path";
-import type { DiffFile } from "../types.js";
+import type { DiffFile, DiffRest } from "../types.js";
 import { mergeFeedback, parsePrUrl, type PrComment } from "../pr-feedback.js";
 import { failedChecks, notStarted, tailLog, type CheckFailure } from "../pr-checks.js";
 import { authEnv } from "./github.js";
@@ -1192,7 +1192,15 @@ export async function applySaved(top: string, saved: { ref: string; sha: string 
       // "not uptodate" there, Windows' default: the saved work stayed on its ref and the copy came back as committed, public CI
       // 2026-12-18); --no-overlay also takes away what the saved work had deleted. Unstaged again just below.
       if (parent === head) await gitEnv(top, ["checkout", "--no-overlay", saved.sha, "--", "."], env);
-      else if ((await git(top, ["merge-base", "--is-ancestor", saved.sha, "HEAD"], [0, 1]).then(() => true, () => false)) === false) await gitEnv(top, ["cherry-pick", "--no-commit", saved.sha], env);
+      else if (!(await git(top, ["merge-base", "--is-ancestor", saved.sha, "HEAD"]).then(() => true, () => false))) {
+        // Every commit since the two parted, not only the last: work saved from no branch can be several.
+        const base = (await git(top, ["merge-base", saved.sha, "HEAD"])).trim();
+        await gitEnv(top, ["cherry-pick", "--no-commit", `${base}..${saved.sha}`], env).catch(async (e: Error) => {
+          // Half of it, with git's marks in the files, is neither the branch nor the work: the copy as committed, the work on its ref.
+          await git(top, ["reset", "-q", "--hard"]).catch(() => "");
+          throw e;
+        });
+      }
       await git(top, ["reset", "-q"]);
     }
     await git(top, ["update-ref", "-d", saved.ref]).catch(() => "");
@@ -1366,8 +1374,9 @@ export async function parkLane(dir: string, bytes = 0): Promise<"parked" | "not-
  * the branch its folder's id names in the folder it was a copy of (`copyOf`). Null when `dir` is no copy of Friday's or has no
  * record and no branch to come back from; the folder's path once it is there. Marks the copy as used now, so it isn't parked again
  * for a while. Throws when the branch can't be checked out (somebody has it checked out elsewhere).
+ * `whole`: rejects rather than bring it back without the work that was saved from it.
  */
-export async function restoreLane(dir: string, copyOf?: string, branch?: string): Promise<string | null> {
+export async function restoreLane(dir: string, copyOf?: string, branch?: string, whole = false): Promise<string | null> {
   const top = ownTop(dir);
   if (!top || RACE_DIR.test(top)) return null;
   laneSeen.set(top, Date.now());
@@ -1413,7 +1422,16 @@ export async function restoreLane(dir: string, copyOf?: string, branch?: string)
     }
     // Its saved work back (saveWork): the parked record's, or the newest one saved when it was removed.
     const saved = rec.saved ?? (rec.at === 0 ? await latestSaved(rec.common, top) : null);
-    if (saved && !(await applySaved(top, saved))) console.warn(`[worktrees] couldn't put back the work saved for ${top}; it is kept on ${saved.ref}`);
+    if (saved && !(await applySaved(top, saved))) {
+      console.warn(`[worktrees] couldn't put back the work saved for ${top}; it is kept on ${saved.ref}`);
+      if (whole) {
+        // Nothing in it but the branch: taken away again, so the next look finds it as put away as this one did.
+        await inWorktreeLine(rec.root, () => git(rec!.root, ["worktree", "remove", "--force", top])).catch(async () => {
+          if (await unlinkDeps(top).catch(() => false)) await rm(top, { recursive: true, force: true, maxRetries: 3 });
+        }).catch(() => {});
+        throw new Error(`Its copy was put away while it waited, and the work in it couldn't be put back. It's kept on ${saved.ref}.`);
+      }
+    }
     const got = await copyIncluded(rec.root, top).catch(() => [] as string[]);
     await setupStack(rec.root, top, [...env, ...got], { ownDb: folderOwnDb(rec.root) }).catch(() => undefined);
     await rm(parkedFile(top), { force: true }).catch(() => {});
@@ -1516,7 +1534,7 @@ export async function dropShadow(shadow: Shadow | null): Promise<void> {
  * A change set, at most MAX_FILES of them with their patches. `more` names the files past that, so a commit of "these
  * changes" can still name every one of them instead of sweeping in the whole folder.
  */
-export type ChangeSet = DiffFile[] & { more?: string[] };
+export type ChangeSet = DiffFile[] & { more?: string[]; rest?: DiffRest };
 
 /** Everything that differs from `base` in the working tree, untracked files included. */
 export async function diffSince(cwd: string, base: string, shadow?: Shadow): Promise<ChangeSet> {
@@ -1620,7 +1638,11 @@ export function capDiff(files: DiffFile[]): ChangeSet {
     return truncated ? { ...f, patch: f.patch.slice(0, room[i]), truncated } : f;
   });
   const more = files.slice(MAX_FILES).flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
-  if (more.length) kept.more = more;
+  if (more.length) {
+    const past = files.slice(MAX_FILES);
+    kept.more = more;
+    kept.rest = { files: past.length, add: past.reduce((n, f) => n + f.additions, 0), del: past.reduce((n, f) => n + f.deletions, 0) };
+  }
   return kept;
 }
 
@@ -2937,11 +2959,21 @@ export async function logOf(cwd: string, limit = 30, path?: string): Promise<Log
     });
 }
 
-/** One commit's changes, as the Diff panel draws a run's. */
-export async function showOf(cwd: string, sha: string): Promise<ChangeSet> {
-  const root = await toplevel(cwd);
+/**
+ * One commit's changes, as the Diff panel draws a run's; a merge's are what it brought to its branch. Null when the folder has no
+ * such commit (or is no repository), which is an answer: a read that failed throws, so the two aren't told as one (issue #71).
+ */
+export async function showOf(cwd: string, sha: string): Promise<ChangeSet | null> {
   if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Error("Not a commit.");
-  return capDiff(splitPatch(await git(root, ["show", "--no-color", "--no-ext-diff", "-M", "--format=", sha, "--"])));
+  // Asked again in English, since git says it in the person's own language.
+  const root = await toplevel(cwd).catch(() => gitEnv(cwd, ["rev-parse", "--show-toplevel"], { LC_ALL: "C" }, { timeout: 15_000 }).then((t) => t.trim())).catch((e: Error) => {
+    if (/not a git repository/i.test(e.message)) return null;
+    throw e;
+  });
+  if (!root) return null;
+  const kind = await gitEnv(root, ["cat-file", "--batch-check"], {}, { input: `${sha}^{commit}\n`, timeout: 15_000 });
+  if (/ (missing|ambiguous)\s*$/.test(kind)) return null;
+  return capDiff(splitPatch(await git(root, ["show", "-m", "--first-parent", "--no-color", "--no-ext-diff", "-M", "--format=", sha, "--"])));
 }
 
 /**
@@ -3140,12 +3172,18 @@ export const ghWho = async (): Promise<{ me: string }> => {
   return { me: await ghLogin };
 };
 
+/** How much of an issue's text the Factory is given. */
+const ISSUE_BODY = 12_000;
+
 /**
  * One look at a GitHub repository for an automation watching it (automations.ts githubNews): its open issues or pull requests,
  * or the latest workflow runs on its default branch, through the gh this computer is signed in with. Read-only. Only what the
  * event needs is asked for, so a look every two minutes stays a request or two.
+ *
+ * `factory` is the Factory's look (factory-sources.ts): only issues with its label, more of them and more of each, and enough runs for
+ * every workflow to show its last few. An automation's stays short: one that suddenly saw further back would start on old issues.
  */
-export async function repoWatch(repo: string, event: string): Promise<GithubLook | { error: string }> {
+export async function repoWatch(repo: string, event: string, factory?: { label: string }): Promise<GithubLook | { error: string }> {
   const home = homedir();
   const rows = (s: string) => (JSON.parse(s) as Record<string, unknown>[]).filter((x) => x && typeof x === "object");
   const who = (a: unknown) => String((a as { login?: unknown } | null)?.login ?? "");
@@ -3154,20 +3192,33 @@ export async function repoWatch(repo: string, event: string): Promise<GithubLook
     const me = await ghLogin;
     const look: GithubLook = { me, defaultBranch: "", issues: [], prs: [], runs: [] };
     if (event === "issue") {
+      // Their own issues are known by their name: without it they would look like a stranger's.
+      if (factory && !me) throw new Error("GitHub didn't say who this computer is signed in as.");
       // Who each author is to the repository (owner, member, collaborator, or anyone at all): a Captain starts work by itself only
       // on an issue from somebody who could have pushed the change themselves (security audit 2026-12-11; anyone on GitHub could
-      // queue work for an unattended agent by opening an issue). Asked for apart, and not knowing leaves only the person's own.
+      // queue work for an unattended agent by opening an issue). Asked for apart. When that can't be read the look fails and is made
+      // again: the Factory keeps what it is told here, so a guess would hold a colleague's issue as a stranger's for good.
+      const label = factory?.label.trim() ?? "";
+      // gh reads --label as a list with commas, so one with a comma in it goes in quotes.
+      const list = rows(await gh(home, ["issue", "list", "--repo", repo, "--state", "open", ...(label ? ["--label", /[",]/.test(label) ? `"${label.replace(/"/g, '""')}"` : label] : []), "--limit", factory ? "100" : "30", "--json", "number,title,url,labels,author,body"]));
       const close = new Map<number, string>();
+      // GitHub's list has pull requests in it too, so one page may not reach every issue above. A comma can't be written in its filter.
+      const only = label && !label.includes(",") ? `&labels=${encodeURIComponent(label)}` : "";
       if (/^[\w.-]+\/[\w.-]+$/.test(repo))
-        for (const x of rows(await gh(home, ["api", `repos/${repo}/issues?state=open&per_page=100`, "--jq", "[.[] | {number, a: .author_association}]"]).catch(() => "[]"))) close.set(Number(x.number), String(x.a ?? ""));
-      look.issues = rows(await gh(home, ["issue", "list", "--repo", repo, "--state", "open", "--limit", "30", "--json", "number,title,url,labels,author,body"])).map((x) => ({
+        for (let page = 1; page <= (factory ? 5 : 1) && list.some((x) => !close.has(Number(x.number))); page++) {
+          const got = rows(await gh(home, ["api", `repos/${repo}/issues?state=open&per_page=100${only}${page > 1 ? `&page=${page}` : ""}`, "--jq", "[.[] | {number, a: .author_association}]"]));
+          for (const x of got) close.set(Number(x.number), String(x.a ?? ""));
+          if (got.length < 100) break;
+        }
+      const cut = (body: string, url: string) => (!factory ? body.slice(0, 3000) : cutIssue(body, url));
+      look.issues = list.map((x) => ({
         trusted: (!!me && who(x.author) === me) || /^(OWNER|MEMBER|COLLABORATOR)$/.test(close.get(Number(x.number)) ?? ""),
         number: Number(x.number),
         title: String(x.title ?? "").slice(0, 200),
         url: String(x.url ?? ""),
         labels: Array.isArray(x.labels) ? x.labels.map((l) => String((l as { name?: unknown })?.name ?? "")).filter(Boolean) : [],
         author: who(x.author),
-        body: String(x.body ?? "").slice(0, 3000),
+        body: cut(String(x.body ?? ""), String(x.url ?? "")),
       }));
     } else if (event === "pr")
       look.prs = rows(await gh(home, ["pr", "list", "--repo", repo, "--state", "open", "--limit", "30", "--json", "number,title,url,author,isDraft,body"])).map((x) => ({
@@ -3180,7 +3231,8 @@ export async function repoWatch(repo: string, event: string): Promise<GithubLook
       }));
     else {
       look.defaultBranch = (await gh(home, ["repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();
-      look.runs = rows(await gh(home, ["run", "list", "--repo", repo, "--branch", look.defaultBranch, "--limit", "15", "--json", "databaseId,name,conclusion,headSha,url"])).map((x) => ({
+      // A fork's own main has the same name: what somebody's pull request ran is not how this one's main is.
+      look.runs = rows(await gh(home, ["run", "list", "--repo", repo, "--branch", look.defaultBranch, "--limit", factory ? "200" : "15", "--json", "databaseId,name,conclusion,headSha,url,event"])).filter((x) => !/^pull_request/.test(String(x.event ?? ""))).map((x) => ({
         id: Number(x.databaseId),
         name: String(x.name ?? "").slice(0, 120),
         conclusion: String(x.conclusion ?? ""),
@@ -3196,6 +3248,21 @@ export async function repoWatch(repo: string, event: string): Promise<GithubLook
     if (/Could not resolve|not found|404/i.test(m)) return { error: `GitHub has no repository ${repo} that this computer can see.` };
     return { error: m.slice(0, 300) || "GitHub didn't answer." };
   }
+}
+
+const cutIssue = (body: string, url: string): string => (body.length > ISSUE_BODY ? `${body.slice(0, ISSUE_BODY).trimEnd()}\n\n(The issue is longer than this and was cut here. Read the rest at ${url})` : body);
+/** One issue as it is now, for work that waited in the Factory's queue. Read-only; it throws when GitHub can't say. */
+export async function issueOpen(repo: string, number: number): Promise<{ open: boolean; title?: string; body?: string; labels?: string[] }> {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1) throw new Error("Which issue?");
+  const x = JSON.parse(await gh(homedir(), ["issue", "view", String(number), "--repo", repo, "--json", "state,title,body,labels,url"])) as { state?: unknown; title?: unknown; body?: unknown; labels?: unknown; url?: unknown };
+  const { state } = x;
+  if (state !== "OPEN" && state !== "CLOSED") throw new Error("GitHub didn't say whether the issue is open.");
+  return {
+    open: state === "OPEN",
+    // What it didn't say is left out: a label it didn't name isn't one that was taken off.
+    ...(typeof x.title === "string" ? { title: x.title.slice(0, 200), body: cutIssue(String(x.body ?? ""), String(x.url ?? "")) } : {}),
+    ...(Array.isArray(x.labels) ? { labels: x.labels.map((l) => String((l as { name?: unknown })?.name ?? "")).filter(Boolean) } : {}),
+  };
 }
 
 /** One conditional read of GitHub's API (repoGet): 304 when nothing changed since `etag`, else the answer and its new ETag. */

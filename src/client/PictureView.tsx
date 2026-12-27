@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { PictureFrame } from "./ChatPictures.js";
 import { Lightbox } from "./Lightbox.js";
+import { askDeleted, usePictureGone } from "./picture-gone.js";
 import { VIDEO_FILE } from "./picture-url.js";
 /**
  * One picture file, open in a side panel (the file tree's viewer, a changed picture in the Changes panel): the picture itself,
@@ -19,10 +20,15 @@ export default function PictureView({ src, path, note }: { src: string; path: st
   // A video plays where it is, with its controls, its length and size under it; large on the button beside them (2026-11-19).
   const video = VIDEO_FILE.test(path);
   const [length, setLength] = useState(0);
+  const deleted = usePictureGone(src);
   return (
     <div className="pic-view">
       {video ? (
-        bad ? (
+        deleted ? (
+          <p className="muted small pic-view-gone">
+            {name}: {deleted}
+          </p>
+        ) : bad ? (
           <p className="muted small pic-view-gone">
             {name} couldn't be played: it isn't in this session's folders on a computer that's connected, or it isn't finished yet.{" "}
             <button type="button" className="link-btn" onClick={() => (setBad(false), setTries((n) => n + 1))}>
@@ -31,7 +37,7 @@ export default function PictureView({ src, path, note }: { src: string; path: st
           </p>
         ) : (
           <div className="pic-view-frame video">
-            <video key={at} src={at} controls preload="metadata" playsInline onLoadedMetadata={(e) => (setSize([e.currentTarget.videoWidth, e.currentTarget.videoHeight]), setLength(e.currentTarget.duration))} onError={() => setBad(true)} />
+            <video key={at} src={at} controls preload="metadata" playsInline onLoadedMetadata={(e) => (setSize([e.currentTarget.videoWidth, e.currentTarget.videoHeight]), setLength(e.currentTarget.duration))} onError={() => askDeleted(at, () => setBad(true))} />
           </div>
         )
       ) : (
@@ -39,7 +45,7 @@ export default function PictureView({ src, path, note }: { src: string; path: st
       )}
       <div className="pic-view-meta muted small">
         <span>{[kind, video && length && Number.isFinite(length) ? `${Math.floor(length / 60)}:${String(Math.round(length % 60)).padStart(2, "0")}` : "", size && size[0] ? `${size[0]} × ${size[1]}` : ""].filter(Boolean).join(" · ")}</span>
-        {video && !bad && (
+        {video && !bad && !deleted && (
           <button type="button" className="link-btn" onClick={() => setBig(true)}>
             Play large
           </button>

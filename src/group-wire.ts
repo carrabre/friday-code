@@ -41,6 +41,8 @@ export interface GroupWireDeps {
   opening: NonNullable<GroupDeps["opening"]>;
   /** app.ts closeLinked: a linked thread closed from the split's card, once nothing would be lost. */
   closeLinked?(parent: string, child: string, by: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** AgentMesh.later: a word kept for an agent until it next runs. */
+  later?: GroupDeps["later"];
   /** Agents asleep on linked threads (sleep.ts). */
   sleepers?: Sleeps["heard"];
   /** A folder's repository, the same for its worktrees: the project a switch is kept for. */
@@ -78,8 +80,10 @@ export function groupWatch(d: GroupWireDeps): GroupWatch {
     ...(d.checkAgreement ? { checkAgreement: d.checkAgreement } : {}),
     gone: async (sid) => (await d.store.buried(sid)) || !(await d.store.exists(sid)),
     append: (sid, body, lane) => d.store.append(sid, d.friday, body, lane ? { lane } : {}),
+    // Read when it next runs: word of a thread the person stopped wakes nobody.
+    ...(d.later ? { later: d.later } : {}),
     instruct: async (sid, lane, text, o) => {
-      const r = await d.store.append(sid, d.friday, { type: "instruction", text, interrupt: false, ...(o?.agreement ? { agreement: true as const } : {}) }, { lane });
+      const r = await d.store.append(sid, d.friday, { type: "instruction", text, interrupt: false, ...(o?.press ? {} : { hop: 0 }), ...(o?.agreement ? { agreement: true as const } : {}) }, { lane });
       if (r.ok) void d.bus.wake(sid, lane);
       return r.ok;
     },

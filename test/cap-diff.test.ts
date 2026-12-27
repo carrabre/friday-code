@@ -23,3 +23,10 @@ test("a change set under the room comes through whole", () => {
   const out = capDiff([file("a.ts", 100), file("b.ts", 50_000)]);
   assert.ok(out.every((f) => !f.truncated));
 });
+
+test("the files past the cap are counted, with their lines", () => {
+  const out = capDiff(Array.from({ length: 100 }, (_, i) => file(`f${i}.ts`, 100)));
+  assert.equal(out.length, 80);
+  assert.equal(out.more!.length, 20);
+  assert.deepEqual(out.rest, { files: 20, add: 20, del: 0 });
+});

@@ -7,8 +7,8 @@ import { deploysOf, releaseDefault, revertShipped } from "./ship-host.js";
 /**
  * The GitHub side of Ticket → PR and the CI fixer (tickets.ts, ci-fixer.ts), through the gh this computer is signed in with: an issue
  * with its labels and comments, a comment on it, a pull request's state and checks, a failing job's log, a re-run of the failed jobs,
- * the person's open pull requests, and Merge, which only the person's press reaches (ship-loop.ts). Each answer is plain data;
- * nothing here decides anything.
+ * the person's open pull requests, and Merge, reached by the person's press, a project that merges when checks pass (ship-run.ts), or the
+ * Factory on a commit it judged (factory-run.ts). Each answer is plain data; nothing here decides anything.
  */
 
 export type ShipGh =
@@ -18,7 +18,7 @@ export type ShipGh =
   | { do: "checks"; repo: string; number: number }
   | { do: "log"; repo: string; run: string; job?: string }
   | { do: "rerun"; repo: string; run: string }
-  | { do: "merge"; repo: string; number: number }
+  | { do: "merge"; repo: string; number: number; /** Merge only while the pull request's head is this commit (40 hex). */ match?: string }
   | { do: "mine"; repo: string }
   | { do: "default"; repo: string }
   // Ship (ship-run.ts): a commit's deployments, Undo as a revert of what shipped, and a release of the default branch.
@@ -28,6 +28,15 @@ export type ShipGh =
 
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const ID = /^\d{1,20}$/;
+const SHA = /^[0-9a-f]{40}$/i;
+
+/** gh's arguments for a squash merge, as Code Review's Merge does. A `match` that isn't a whole commit id is refused, never dropped. */
+export function mergeArgs(a: { repo: string; number: number; match?: unknown }): string[] {
+  const args = ["pr", "merge", String(a.number), "--repo", a.repo, "--squash"];
+  if (!("match" in a)) return args;
+  if (typeof a.match !== "string" || !SHA.test(a.match)) throw new Error("That isn't a whole commit id, so nothing was merged.");
+  return [...args, "--match-head-commit", a.match];
+}
 
 const rows = (v: unknown) => (Array.isArray(v) ? v : []).filter((x): x is Record<string, unknown> => !!x && typeof x === "object");
 const who = (u: unknown) => String((u as { login?: unknown } | null)?.login ?? "");
@@ -93,8 +102,8 @@ export async function shipGh(a: ShipGh): Promise<Record<string, unknown>> {
       return { ok: true };
     }
     case "merge": {
-      // Only ever from the person's press (ship-loop.ts merge): a squash, as Code Review's Merge does.
-      await gh(home, ["pr", "merge", String(a.number), "--repo", a.repo, "--squash"]);
+      // The Factory merges by itself, so it always says which commit it judged: with the head moved on, GitHub refuses.
+      await gh(home, mergeArgs(a));
       return { ok: true };
     }
     case "mine": {

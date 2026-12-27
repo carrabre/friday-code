@@ -84,7 +84,7 @@ export async function api<T>(_identity: Identity, path: string, init: ApiInit = 
     });
   }
   const { res, body } = got;
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? failureText(res.status));
+  if (!res.ok) throw Object.assign(new Error((body as { error?: string }).error ?? failureText(res.status)), { status: res.status });
   return body as T;
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./icons.js";
 import { Lightbox, useNote } from "./Lightbox.js";
-import { pictureMenu, plainPath, copyImage, savePicture, type PictureTarget } from "./picture-actions.js";
+import { isAbsolutePath, pictureMenu, plainPath, copyImage, savePicture, type PictureTarget } from "./picture-actions.js";
+import { askDeleted, useDeletePicture, usePictureGone } from "./picture-gone.js";
 import { localPicture } from "./picture-url.js";
 import { ContextMenu, MenuButton } from "./ui.js";
 import "./pictures.css";
@@ -21,7 +22,7 @@ export const isVector = (s: string) => /\.svg(?:$|[?&#])/i.test(s);
  *
  * A fixed height and the picture's own shape, a hairline frame; the space held by a quiet skeleton while it loads, so nothing
  * below it jumps. A picture still being written fails once or twice before it is whole, so one from the session is asked for
- * again twice before it says it isn't on this computer, and then with Try again. Pointed at, a small bar: Copy image, Save, and
+ * again twice before it says it isn't on this computer, and then with Try again; one the person deleted says only that. Pointed at, a small bar: Copy image, Save, and
  * the rest (Open in default app, Show in Finder, Copy path); right-click (or the menu key) opens the same menu where it was
  * pressed: the app's own menu, never the browser's.
  */
@@ -88,16 +89,35 @@ export function PictureFrame({
     if (state === "gone") (quiet ? onMissing : onGone)?.();
   }, [state, quiet]); // eslint-disable-line react-hooks/exhaustive-deps
   const target: PictureTarget = { src: at, name, ...(path ? { path: plainPath(path)! } : {}) };
-  const items = () => pictureMenu(target, say, onOpen);
+  const { item: del, ui: delAsk } = useDeletePicture(target, say);
+  const deleted = usePictureGone(src);
+  // Its file's name in the tile, never a whole path cut short.
+  const short = isAbsolutePath(name) ? name.split(/[\\/]/).pop()! : name;
+  const now = useRef(at);
+  now.current = at;
+  const failed = () => {
+    if (now.current !== at) return;
+    if (retry && tries < 2) window.setTimeout(() => setTries((n) => n + 1), 1500 * (tries + 1));
+    else setState("gone");
+  };
+  const items = () => pictureMenu(target, say, onOpen, del);
   const vector = isVector(path ?? "") || isVector(src) || isVector(name);
 
+  if (deleted)
+    return (
+      <span className={`cpic pic-gone${panel ? " panel" : ""} ${className}`} role="img" aria-label={`${short}: deleted`}>
+        <Icon name="image" size={18} />
+        <span className="pic-gone-name">{short}</span>
+        <span className="pic-gone-why">{deleted}</span>
+      </span>
+    );
   if (state === "gone") {
     if (quiet || onGone) return null;
     return (
       <span className={`cpic pic-gone${panel ? " panel" : ""} ${className}`} role="img" aria-label={`${name}: not on this computer`}>
         <Icon name="image" size={18} />
         <span className="pic-gone-name" title={path ?? name}>
-          {name}
+          {short}
         </span>
         <span className="pic-gone-why">Not on this computer, or not finished yet.</span>
         {retry && (
@@ -147,7 +167,8 @@ export function PictureFrame({
             onSize?.(w, h);
             setState("ready");
           }}
-          onError={() => (retry && tries < 2 ? void window.setTimeout(() => setTries((n) => n + 1), 1500 * (tries + 1)) : setState("gone"))}
+          // One the person deleted says that, and isn't asked for again; one only named in passing leaves the name alone, either way.
+          onError={() => (quiet ? failed() : askDeleted(at, failed))}
         />
       </button>
       {state === "ready" && (
@@ -166,6 +187,7 @@ export function PictureFrame({
           <ContextMenu at={menu} compact items={items} onClose={() => setMenu(null)} />
         </span>
       )}
+      {delAsk && <span onClick={(e) => e.stopPropagation()}>{delAsk}</span>}
       {note}
     </span>
   );

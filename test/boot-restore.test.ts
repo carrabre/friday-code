@@ -55,6 +55,10 @@ test("the server answers before what was going is brought back; only sessions th
   // Never had a tool.
   const plain = (await first.post("/api/sessions", { title: "Plain" })).sessionId;
   for (let i = 0; i < 50; i++) await first.app.core.handle(plain, { id: "local", name: "Me" }, { type: "say", text: `note ${i}` });
+  // Its agent asked something and nothing else is going: on the list of open asks, so a start looks whether it still stands.
+  const asks = (await first.post("/api/sessions", { title: "Asks" })).sessionId;
+  await first.app.store.append(asks, tool, { type: "engine.approval", id: "a1", scope: "commands", items: ["npm publish"] });
+  for (let i = 0; i < 100 && !(await first.kv.redis.sismember("friday:asks", asks)); i++) await new Promise((r) => setTimeout(r, 10));
   await first.close();
 
   // Started again, what was going held back until the test lets it go.
@@ -81,6 +85,8 @@ test("the server answers before what was going is brought back; only sessions th
   await second.app.restored;
   const keys = [...new Set(read)].map((k) => /\{(.+)\}/.exec(k)![1]);
   assert.ok(!keys.includes(plain) && !keys.includes(idle), `only what had something going was read (${keys.join(", ")})`);
+  assert.ok(keys.includes(asks), "and what has an ask open");
+  assert.ok((await second.app.store.state(asks)).approvals[MAIN_LANE], "which still stands");
   const state = await second.app.store.state(working);
   assert.equal(state.engines[MAIN_LANE]?.online, false, "its tool said gone (EngineHub.sole)");
   assert.notEqual(runOf(state, MAIN_LANE).status, "running");

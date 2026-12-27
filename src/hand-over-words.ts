@@ -19,7 +19,7 @@ export const handOverWhat = (kind: HandOverKind = "signin"): string => WHAT[kind
 export function handOverBody(kind: HandOverKind, name: string, parked: boolean): string {
   if (parked) return `${name} left this step while you were away and did the rest. Take over to ${handOverWhat(kind)}, then press I'm done.`;
   const why = kind === "signin" ? "needs you signed in" : kind === "captcha" ? "hit a robot check" : kind === "code" ? "needs a code only you have" : kind === "passkey" ? "needs your passkey" : "hit the bank's own check";
-  return `${name} ${why} to go on. ${name} waits here and never types a password or a code for you.`;
+  return `${name} ${why} to go on. ${name} waits here${kind === "signin" ? " and never sees your password" : " and never types a code for you"}.`;
 }
 
 /** What shows on a phone, where the page itself can't be taken over. */

@@ -15,7 +15,7 @@
 :root:not(.dark) .board-page { --bd-well: color-mix(in srgb, var(--ink) 4%, var(--bg)); }
 html.dark .board-page { --bd-ring: var(--aui-shadow-card, 0 0 0 1px var(--border)), 0 1px 2px rgb(0 0 0 / .4); --bd-raised: 0 0 0 var(--hair) var(--border-strong), 0 12px 28px -10px rgb(0 0 0 / .6); --bd-ring-hover: 0 0 0 var(--hair) var(--border-hover), 0 4px 14px -6px rgb(0 0 0 / .5); }
 /* On glass the wells are a tint of the glass, not a solid ground. */
-html.glass .board-page { --bd-well: color-mix(in srgb, var(--ink) 4%, transparent); }
+html.glass .board-page { --bd-well: color-mix(in srgb, var(--ink) 4%, var(--bg)); }
 
 /* ── The search: 32 tall at radius 8, a ring rather than a border. */
 .board-page .bd-search { box-shadow: var(--bd-ring); transition: box-shadow .16s ease; }

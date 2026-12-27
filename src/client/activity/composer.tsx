@@ -61,6 +61,7 @@ import { QuoteBox, SendToFace, sendRing, waitsOnPerson } from "./messages.js";
 // rather than in its first download, so they are in hand by the time the box draws.
 const kit = import("../composer-menus.js");
 /** Talk to Friday in this box (SessionTalk.tsx), loaded at the first press of its waveform. */
+const ReadAloud = lazy(() => import("../ReadAloud.js").then((m) => ({ default: m.ReadAloud })));
 const SessionTalk = lazy(() => import("./SessionTalk.js").then((m) => ({ default: m.SessionTalk })));
 const KitPlus = lazy(() => kit.then((m) => ({ default: m.PlusMenu })));
 const KitMode = lazy(() => kit.then((m) => ({ default: m.ModeMenu })));
@@ -283,6 +284,8 @@ export function Composer({ ctx, lane = MAIN_LANE, locked = false, onLane, onPin,
   // Talk to Friday (SessionTalk.tsx): the box becomes the talk view until it ends (✕, Esc, Send). What is typed stays in the box,
   // hidden under it, untouched.
   const [talking, setTalking] = useState(false);
+  // On a mate's own page the talk is with that mate: what you said goes to its chat as a message.
+  const talkMate = state.options.team && inView !== ALL ? mateOn(lane) : null;
   // Set while a Friday lane asked for from this menu is still being created.
   const wantFriday = useRef(false);
   // A saved agent was just added from the Agents menu: point at its lane when it arrives, so the next
@@ -1036,11 +1039,17 @@ export function Composer({ ctx, lane = MAIN_LANE, locked = false, onLane, onPin,
       </div>
       {managing && <CommandsDialog commands={saved.commands} me={me} onClose={() => setManaging(false)} onChanged={saved.reload} />}
       {/* The box and the list that opens above it, so the list sits on the box's own edge and never over what is typed. */}
+      {talkMate?.readAloud && isLocal() && (
+        <Suspense fallback={null}>
+          <ReadAloud key={lane} events={events} lane={lane} hush={talking || voice.phase.kind !== "idle"} />
+        </Suspense>
+      )}
       {talking && (
         <Suspense fallback={null}>
           <SessionTalk
             identity={ctx.identity}
             thread={talkThread()}
+            {...(talkMate ? { mate: talkMate.name } : {})}
             tool={laneTool ?? ""}
             {...(talkProject().path ? { path: talkProject().path! } : {})}
             onEnd={() => (setTalking(false), requestAnimationFrame(() => textarea.current?.focus()))}
@@ -1393,8 +1402,8 @@ export function Composer({ ctx, lane = MAIN_LANE, locked = false, onLane, onPin,
             )}
             {(mode !== "view" || toPeople) && <VoiceButton v={voice} kind="prompt" />}
             {/* Talk to Friday, beside the mic: a talk about what to do next, its jobs sent here or started elsewhere. */}
-            {mode !== "view" && !toPeople && !state.options.team && isLocal() && voice.phase.kind === "idle" && (
-              <button type="button" className="voice-mic voice-talk" aria-label="Talk to Friday" title={`Talk to Friday: say what you want done, and ${agentNameFor(state, lane)} gets the jobs`} onMouseDown={(e) => e.preventDefault()} onClick={() => setTalking(true)}>
+            {mode !== "view" && !toPeople && (!state.options.team || talkMate) && isLocal() && voice.phase.kind === "idle" && (
+              <button type="button" className="voice-mic voice-talk" aria-label={`Talk to ${talkMate?.name ?? "Friday"}`} title={talkMate ? `Talk to ${talkMate.name}` : `Talk to Friday: say what you want done, and ${agentNameFor(state, lane)} gets the jobs`} onMouseDown={(e) => e.preventDefault()} onClick={() => setTalking(true)}>
                 <Icon name="waveform" size={16} />
               </button>
             )}

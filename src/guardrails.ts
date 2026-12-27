@@ -1,3 +1,5 @@
+export { pieces, words } from "./shell-words.js";
+import { asLine, mapHeredocs, pieces, substitutions, words } from "./shell-words.js";
 import { touchesSecrets } from "./command-class.js";
 /**
  * Since 2026-11-18 (Arun: "it can do anything, but will wait for you on sensitive stuff like PRs, Merges, handling money", "FRIDAY
@@ -257,90 +259,6 @@ function guardDeletes(paths: string[], at: GuardPlace): Verdict {
   return v;
 }
 
-/** Splits a command line into its simple commands, at ; && || | and newlines, outside quotes. Good enough to read intent. */
-export function pieces(cmd: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let q: string | null = null;
-  for (let i = 0; i < cmd.length; i++) {
-    const c = cmd[i]!;
-    if (q) {
-      cur += c;
-      if (c === q && cmd[i - 1] !== "\\") q = null;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      q = c;
-      cur += c;
-      continue;
-    }
-    if (c === ";" || c === "\n" || (c === "&" && cmd[i + 1] === "&") || (c === "|" && cmd[i + 1] === "|")) {
-      out.push(cur);
-      cur = "";
-      if (c !== ";" && c !== "\n") i++;
-      continue;
-    }
-    if (c === "|") {
-      out.push(cur);
-      cur = "";
-      continue;
-    }
-    cur += c;
-  }
-  out.push(cur);
-  return out.map((s) => s.trim()).filter((s) => s && s !== "|");
-}
-
-/** The words of a simple command, quotes taken off, a leading `sudo`, `env X=…`, `command` or `time` left in for the rules to see. */
-const words = (s: string) => (s.match(/(?:"[^"]*"|'[^']*'|\\[ \t]|[^\s"'])+/g) ?? []).map((w) => w.replace(/"([^"]*)"|'([^']*)'|\\([ \t])/g, "$1$2$3"));
-/** Words put back as a line, each whole. */
-const asLine = (ws: string[]) => ws.map((x) => (/^[\w@%+=:,./~*?-]+$/.test(x) ? x : `'${x.replace(/'/g, "'\\''")}'`)).join(" ");
-
-/**
- * What a line has the shell run first and put in its place: `$(…)`, backticks and `<(…)`, innermost first. Not what sits where the
- * shell reads nothing: between single quotes, and in a here-document whose word is quoted (a note written to a file may well
- * say `npm publish`). An unquoted here-document is read as the shell reads it, quotes and all.
- */
-function substitutions(cmd: string): string[] {
-  const read: string[] = [];
-  let main = cmd.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g, (_, q: string, _word: string, rest: string, body: string) => {
-    if (!q) read.push(body);
-    return ` ${rest}`;
-  });
-  let plain = "";
-  let dq = false;
-  for (let i = 0; i < main.length; i++) {
-    const c = main[i]!;
-    if (c === "\\" && i + 1 < main.length) {
-      plain += c + main[++i];
-      continue;
-    }
-    if (c === '"') dq = !dq;
-    if (c === "'" && !dq) {
-      const end = main.indexOf("'", i + 1);
-      if (end < 0) break;
-      i = end;
-      plain += " ";
-      continue;
-    }
-    plain += c;
-  }
-  main = plain;
-  const out: string[] = [];
-  for (let text of [main, ...read]) {
-    for (let n = 0; n < 8; n++) {
-      let found = false;
-      text = text.replace(/[$<>]\(([^()]*)\)|`([^`]*)`/g, (_, a?: string, b?: string) => {
-        found = true;
-        out.push(a ?? b ?? "");
-        return " _ ";
-      });
-      if (!found) break;
-    }
-  }
-  return out.filter((x) => x.trim());
-}
-
 /**
  * The web piped into python, node, perl or ruby as its script. Not when the script is on the line (`python3 -c "…"`, `node -e`) or in a
  * file (`python3 parse.py`): then what came down the pipe is the data it reads (Arun, 2026-12-10, a page read by `| python3 -c`).
@@ -361,10 +279,10 @@ function webIntoInterpreter(whole: string): boolean {
  * `$(…)` is still read, by substitutions(), when the word isn't quoted.
  */
 function dropForeignHeredocs(cmd: string): string {
-  return cmd.replace(/(^|[\n;&|(]\s*)([^\n;&|]*?)<<-?[ \t]*(['"]?)(\w+)\3([^\n]*)\n([\s\S]*?)\n[ \t]*\4[ \t]*(?=\n|$)/g, (all, lead: string, head: string, _q: string, _w: string, rest: string) => {
-    const w = words(head.trim()).filter((x) => !/^\w+=/.test(x) && x !== "sudo" && x !== "env" && x !== "command");
+  return mapHeredocs(cmd, (d) => {
+    const w = words(d.head.trim()).filter((x) => !/^\w+=/.test(x) && x !== "sudo" && x !== "env" && x !== "command");
     const prog = (w[0] ?? "").split("/").pop() ?? "";
-    return SHELL.test(prog) || prog === "ssh" || prog === "eval" ? all : `${lead}${head}${rest}`;
+    return SHELL.test(prog) || prog === "ssh" || prog === "eval" ? d.all : d.tail;
   });
 }
 
@@ -400,7 +318,7 @@ export function guardCommand(cmd: string, at: GuardPlace, depth = 0): Verdict {
   const before: string[] = [];
   for (const raw of pieces(dropForeignHeredocs(cmd))) {
     // A subshell's or a group's brackets are not part of its first and last commands.
-    let piece = raw.replace(/^(?:[({]\s*)+/, "").replace(/\s+\}$/, "");
+    let piece = raw.replace(/^(?:[({]\s*)+/, "").replace(/(?<=\S)\s+\}$/, "");
     if (piece.startsWith("#")) continue;
     const set = piece.match(/^(\w+)=(\$\(mktemp\b[^()]*\)|\S*)$/);
     if (set) {
@@ -445,11 +363,24 @@ export function guardCommand(cmd: string, at: GuardPlace, depth = 0): Verdict {
   return worst;
 }
 
+/** What find runs on what it finds: each `-exec CMD … ;`. */
+export function execs(args: string[]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (!/^-(exec|execdir|ok|okdir)$/.test(args[i]!)) continue;
+    const end = args.findIndex((a, n) => n > i && /^(\\?;|\+|\\)$/.test(a));
+    out.push(args.slice(i + 1, end < 0 ? undefined : end));
+    if (end < 0) break;
+    i = end;
+  }
+  return out.filter((x) => x.length);
+}
+
 /** Asked, because what would run can't be read from the line. */
 const CANT_READ = (why: string) => ask("safety", why);
 
 /** A shell, by its name or its path. */
-const SHELL = /^(sh|bash|zsh|dash|ksh|fish)$/;
+export const SHELL = /^(sh|bash|zsh|dash|ksh|fish)$/;
 /** Tools handed a script on their command line, and the options that carry it. */
 const INLINE: Record<string, RegExp> = { python: /^-[a-zA-Z]*c$/, python3: /^-[a-zA-Z]*c$/, node: /^(-e|-p|-pe|--eval|--print)$/, bun: /^(-e|--eval|-p|--print)$/, deno: /^eval$/, perl: /^-[a-zA-Z]*[eE]$/, ruby: /^-[a-zA-Z]*e$/, php: /^-r$/, osascript: /^-e$/ };
 /** A script that starts other programs, or builds what it runs so that it can't be read: what the rules below would never see. */
@@ -477,7 +408,7 @@ const BEFORE_SUB: Record<string, RegExp> = {
   wrangler: /^(-c|--config|-e|--env)$/,
 };
 /** Options of the wrappers that only change how a command runs, which take a word of their own. */
-const WRAPPER_VALUE: Record<string, RegExp> = { env: /^(-u|--unset|-C|--chdir|-S|--split-string)$/, nice: /^(-n|--adjustment)$/, timeout: /^(-s|--signal|-k|--kill-after)$/, xargs: /^(-n|-I|-P|-L|-d|-E|-s|-a)$/, exec: /^-a$/, ionice: /^(-c|-n|-p)$/, stdbuf: /^(-i|-o|-e)$/, command: /^$/, time: /^(-o|-f)$/, nohup: /^$/, builtin: /^$/, setsid: /^$/, caffeinate: /^(-t|-w)$/, unbuffer: /^$/ };
+export const WRAPPER_VALUE: Record<string, RegExp> = { env: /^(-u|--unset|-C|--chdir|-S|--split-string)$/, nice: /^(-n|--adjustment)$/, timeout: /^(-s|--signal|-k|--kill-after)$/, xargs: /^(-n|-I|-P|-L|-d|-E|-s|-a)$/, exec: /^-a$/, ionice: /^(-c|-n|-p)$/, stdbuf: /^(-i|-o|-e)$/, command: /^$/, time: /^(-o|-f)$/, nohup: /^$/, builtin: /^$/, setsid: /^$/, caffeinate: /^(-t|-w)$/, unbuffer: /^$/ };
 
 
 
@@ -584,8 +515,7 @@ function guardPiece(piece: string, at: GuardPlace, depth = 0): Verdict {
     const found = (looks.length ? looks : ["."]).map((d) => `${d.replace(/\/+$/, "")}/x`);
     if (args.includes("-delete")) worst = over(guardDeletes(found, at));
     if (i >= 0) {
-      const run = args.slice(i + 1).filter((a) => a !== "\\" && a !== "+" && a !== "\\;");
-      for (const f of found) worst = over(guardCommand(asLine(run.map((a) => a.replace(/\{\}/g, f))), at, depth + 1));
+      for (const run of execs(args)) for (const f of found) worst = over(guardCommand(asLine(run.map((a) => a.replace(/\{\}/g, f))), at, depth + 1));
       return worst;
     }
   }
@@ -620,6 +550,8 @@ function guardPiece(piece: string, at: GuardPlace, depth = 0): Verdict {
   // Every secret in its environment at once (env, printenv, export -p): reading one it needs runs; printing them all is asked.
   // Printing its environment, changing a remote, a tunnel, a skipped certificate check, crontab, launchctl and Git's settings run
   // since 2026-11-18 ("it can do anything"). Who has access to what still asks, below.
+  // Looking at them (gh auth status, gh secret list: names, never values) runs. Printing the token itself is asked, by any road.
+  if (cmd === "gh" && ((sub === "auth" && rest[0] === "status" && !rest.some((a) => /^(--show-token|-[a-z]*t[a-z]*)(=|$)/.test(a))) || (/^(secret|ssh-key|gpg-key)$/.test(sub) && rest[0] === "list"))) return RUN;
   if (cmd === "gh" && (sub === "auth" || sub === "secret" || sub === "ssh-key" || sub === "gpg-key")) return ask("keys", `Changes your GitHub ${sub === "auth" ? "sign-in" : sub.replace("-", " ") + "s"}.`);
   if (cmd === "gh" && sub === "api" && /collaborators|permissions|\/keys|\/secrets|hooks/.test(line) && /-X\s*(PUT|POST|PATCH|DELETE)|--method\s+(PUT|POST|PATCH|DELETE)/i.test(line)) return ask("keys", "Changes who can reach one of your repositories.");
   if (cmd === "security" && /^(add|delete|set|import)-/.test(sub)) return ask("keys", "Changes your keychain.");

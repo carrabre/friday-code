@@ -138,6 +138,8 @@ export function doingWords(d: { name: string; target?: string; about?: string })
       if (/(?:^|__)room_plan$/.test(d.name)) return "Planning the room's work";
       // Friday's browser (browser-driver.ts): "Browsing github.com", not "Using friday"; Codex names it friday_browser.
       if (/(?:^|__|\.|_)browser$/i.test(d.name)) return t && /^(?:https?:\/\/\S|localhost\b|[\w-]+(\.[\w-]+)+)/i.test(t) ? `Browsing ${host(t)}` : "Browsing";
+      // A server connected as it is needed (runner/light-start.ts), as each coding tool names it.
+      if (/(?:^|__|\.|_)use_server$/.test(d.name)) return t ? `Connecting ${cut(t, 40)}` : "Connecting a server";
       if (d.name.startsWith("mcp__")) return `Using ${d.name.split("__")[1] ?? "a tool"}`;
       // Codex names Friday's own tools friday_<tool>, where Claude Code has mcp__friday__<tool>.
       if (/^friday_\w+$/.test(d.name)) return "Using friday";

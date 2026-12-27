@@ -26,25 +26,10 @@ html.dark .bd-scrim { background: #0b0b0e; }
 html.backdrop.glass:not(.dark):not(.bd-x) body { background: #f6f6f4 !important; background-attachment: scroll !important; }
 html.backdrop.glass.dark:not(.bd-x) body { background: #0b0b0e !important; background-attachment: scroll !important; }
 
-/* Surfaces a step clearer than the frosted look's, so the backdrop's colour comes through them, not washed out under a veil (Arun,
-   2026-11-20: "how do we make it less dimmier"); cards and panels stay firmer, where most words are. */
-html.backdrop.glass:not(.dark) {
-  --bg: rgb(252 252 251 / .38);
-  --sidebar: rgb(248 248 246 / .34);
-  --panel: rgb(255 255 255 / .7);
-  --card: rgb(255 255 255 / .76);
-  --bg-frost: rgb(250 250 249 / .62);
-}
-/* Cards firmer in dark too: the frosted look's 5% white was all but clear over a picture (2026-11-20 audit: Usage's rows washed
-   into a sunset). */
-html.backdrop.glass.dark {
-  --bg: rgb(20 20 24 / .42);
-  --sidebar: rgb(12 12 15 / .36);
-  --panel: rgb(26 26 30 / .7);
-  --card: rgb(30 30 35 / .66);
-  --card-2: rgb(44 44 50 / .6);
-  --bg-frost: rgb(18 18 22 / .62);
-}
+/* The page and the thread list a step clearer than the frosted look's, so the backdrop's colour comes through them, not washed out
+   under a veil (Arun, 2026-11-20: "how do we make it less dimmier"); cards, panels and what floats are the frosted look's own, solid. */
+html.backdrop.glass:not(.dark) { --page-glass: rgb(252 252 251 / .38); --sidebar: rgb(248 248 246 / .34); --bg-frost: rgb(250 250 249 / .72); }
+html.backdrop.glass.dark { --page-glass: rgb(20 20 24 / .42); --sidebar: rgb(12 12 15 / .36); --bg-frost: rgb(18 18 22 / .72); }
 
 /* Pages full of content (the Board, Skills, MCP, Code review, Usage, Settings and the rest: App.tsx fullBleed sets data-band
    "page") stand on frosted glass, the picture blurred under them, so their lists and words read over it (Arun, 2026-11-20: "some

@@ -240,7 +240,7 @@ html.desktop[data-band="session"] .tg-root[data-up] .tg-bar { --tg-bar-bg: var(-
    keeping its width, so a press on the mark or its count still opens the view (the 2026-12-10 sweep: a × drawn over the mark closed
    it; a × that grew the tab sat under a pointer resting there). Inside the tab, in room kept for it on its right: hung past the
    corner, the bar's edge cut its top off (Arun, 2026-12-22: "x mark close button needs to be fixed"). */
-.tg-bar[data-short] .tg-tab[data-view]:not(.on) { padding-right: 14px; }
+.tg-bar[data-short] .tg-tab[data-view]:not(.on) { padding-right: 16px; }
 .tg-bar[data-short] .tg-tab[data-view]:not(.on) .tg-x {
   display: grid; position: absolute; top: 2px; right: 1px; z-index: 2; width: 14px; height: 14px; margin: 0; padding: 0;
   border: 1px solid var(--pm-line); border-radius: 50%; background: var(--pm-raised, var(--card)); box-shadow: 0 1px 2px rgb(0 0 0 / .18);

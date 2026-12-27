@@ -148,7 +148,21 @@ export function useNeedsCount(a: Pick<AttentionState, "needs" | "off">): number 
   return a.needs.length + (prs?.review ?? []).filter((p) => !a.off.has(`review~${p.url}`)).length;
 }
 
-export function useAttention(identity: Identity, recents: RecentSession[], withSummaries = false): AttentionState {
+/** As many as one look reads (app.ts LISTED_SESSIONS). */
+const LOOKED_AT = 500;
+/**
+ * The threads a look asks about: the crew's, the one open, and all of the list, or the newest and the pinned of a long one. A hundred
+ * until the older ones have been read (`all`): asked about before that, the server read every one's log as the app opened.
+ */
+export function lookedAt(recents: RecentSession[], crew: string[], open = "", all = false): string[] {
+  const most = all ? LOOKED_AT : 100;
+  if (recents.length <= most && recents.length + crew.length <= LOOKED_AT) return [...new Set([...recents.map((r) => r.sid), ...crew])];
+  const newest = [...recents].sort((a, b) => Number(!!b.pinnedAt) - Number(!!a.pinnedAt) || b.openedAt - a.openedAt).map((r) => r.sid);
+  const some = [...new Set([...crew, ...newest.slice(0, most)])].slice(0, LOOKED_AT - 1);
+  return open && !some.includes(open) && newest.includes(open) ? [...some, open] : some;
+}
+
+export function useAttention(identity: Identity, recents: RecentSession[], withSummaries = false, open = "", all = false): AttentionState {
   const [summaries, setSummaries] = useState<Map<string, SessionSummary>>(new Map());
   const [items, setItems] = useState<Attention[]>([]);
   const [working, setWorking] = useState<Map<string, Working>>(new Map());
@@ -180,7 +194,7 @@ export function useAttention(identity: Identity, recents: RecentSession[], withS
   let more: string[] = [];
   // Every crew session too (Teammates.tsx), opened here or not: a room's teammate asking is said.
   more = useTeam(identity)?.hidden ?? [];
-  const sids = [...new Set([...recents.map((r) => r.sid), ...more])].join(",");
+  const sids = lookedAt(recents, more, open, all).join(",");
 
   const waitingNow = useRef(0);
   waitingNow.current = items.length;
@@ -242,6 +256,8 @@ export function useAttention(identity: Identity, recents: RecentSession[], withS
         wasWorking.current = new Map((got.working ?? []).map((w) => [w.sid, w]));
         return;
       }
+      // Answered elsewhere, or no longer needed: its banner goes too.
+      for (const [key, n] of banners) if (!got.items.some((it) => `${it.sid}:${it.seq}` === key)) (n.close(), banners.delete(key));
       for (const it of got.items) {
         const key = `${it.sid}:${it.seq}`;
         if (told.current.has(key)) continue;
@@ -349,6 +365,9 @@ export function useAttention(identity: Identity, recents: RecentSession[], withS
   );
 }
 
+/** Banners up about something waiting, by session and the event that asked. */
+const banners = new Map<string, Notification>();
+
 /**
  * Say it outside the app.
  *
@@ -360,6 +379,7 @@ function notify(it: Attention): void {
   if (Notification.permission !== "granted") return;
   try {
     const n = new Notification(it.title, { body: `${WHY[it.kind]} · ${it.text}`, tag: it.sid });
+    banners.set(`${it.sid}:${it.seq}`, n);
     n.onclick = () => {
       window.focus();
       n.close();

@@ -1,6 +1,6 @@
 import type { Redis } from "ioredis";
 import type { LLM } from "./agent/llm.js";
-import { attentionIn, type Attention } from "./attention.js";
+import { groupChoices, attentionIn, type Attention } from "./attention.js";
 import { askReply, parseChoices, type Ask } from "./ask-parse.js";
 import { CLASS_LABEL, carefulClass, classesOf, type CommandClass } from "./command-class.js";
 import { allowWith, alwaysOffer } from "./command-allow.js";
@@ -8,8 +8,8 @@ import { limitHit } from "./limit-reset.js";
 import { stillLimited } from "./limited.js";
 import { markOf, rankNeeds, type Blocks, type Need, type NeedChoice, type NeedMark, type Suggestion } from "./needs-rank.js";
 import { goalChoices, goalsIn } from "./goals.js";
-import { clashActs, stallActs } from "./groups.js";
 import { HIDDEN } from "./secrets.js";
+import { plainRisk } from "./plain-risk.js";
 import { laneName, type Command } from "./session/core.js";
 import { driverOf, pendingFor, requestsTo, roleOf, runOf, type SessionState } from "./session/projection.js";
 import type { SessionStore } from "./session/store.js";
@@ -65,6 +65,8 @@ export interface NeedsDeps {
   checks?: { answer(wid: string, me: Me, repo: string, entry: string, take: boolean): Promise<unknown> };
   /** Hosted Crew: the workspace's asks, and a keeper's answer to one. */
   crew?: { asks(wid: string): Promise<CrewAskLike[]>; answer(wid: string, me: Me, id: string, take: boolean, note?: string): Promise<unknown> };
+  /** A crew mate's ask to go on with a fallback (crew-limits.ts): go, to `to` when another was picked, or wait. Throws with why not. */
+  switches?: { answer(wid: string, me: Me, mate: string, go: boolean, to?: string): Promise<unknown> };
   /** The open-source edition's crew workflows: runs waiting at a Your OK, and the answer to one (team-workflows.ts). */
   workflows?: { asks(): Promise<WorkflowAskLike[]>; answer(id: string, run: string, ok: boolean, said: string): Promise<unknown> };
   /** `/friday` asks on pull requests from people with write access, held for the person's OK (pr-commands.ts), and the answer. */
@@ -124,6 +126,7 @@ type Act =
   | { do: "retry"; sid: string; lane: string; text: string }
   | { do: "resume"; sid: string; lane: string; at: number }
   | { do: "crew"; ask: string }
+  | { do: "switch"; mate: string }
   | { do: "workflow"; id: string; run: string }
   | { do: "prcmd"; id: string }
   | { do: "ship"; id: string }
@@ -188,7 +191,7 @@ function heldUp(state: SessionState, ids: string[]): number {
 export function approvalRule(items: string[]): Suggestion {
   const classes = new Set<CommandClass>(items.flatMap((c) => classesOf(c)));
   const careful = carefulClass(items);
-  if (careful) return { answer: "no", reason: `${CLASS_LABEL[careful].label}: ${CLASS_LABEL[careful].hint}. Look at it in the session first.`, by: "rule" };
+  if (careful) return { answer: "no", reason: `${CLASS_LABEL[careful].label}: ${plainRisk(items).risk || "look at it in the session first."}`, by: "rule" };
   const said: Partial<Record<CommandClass, string>> = { read: "It only reads: nothing changes.", checks: "It runs the checks: nothing changes.", build: "It builds the project.", git: "Git on this computer only: nothing leaves it." };
   const top = (["git", "build", "checks", "read"] as const).find((c) => classes.has(c)) ?? "read";
   return { answer: "yes", reason: said[top]!, by: "rule" };
@@ -259,7 +262,7 @@ export function needsIn(state: SessionState, events: SessionEvent[], me: string,
       const choices = first.options.map((o) => ({ label: o.label, value: askReply(asks, [{ key: o.key, label: o.label }]) }));
       const secret = touchesSecret(...asks.map((x) => x.question), ...first.options.map((o) => o.label));
       out.push({
-        need: { ...base(a, "ask", who, first.question || a.text), asks: asks.map((q) => ({ question: q.question, options: q.options.map((o) => ({ key: o.key, label: o.label, ...(o.detail ? { detail: o.detail } : {}) })) })), choices, free: true, ...(secret ? { noSuggestion: "Friday doesn't suggest answers about keys or passwords." } : {}) },
+        need: { ...base(a, "ask", who, first.question || a.text), live: true, asks: asks.map((q) => ({ question: q.question, options: q.options.map((o) => ({ key: o.key, label: o.label, ...(o.detail ? { detail: o.detail } : {}) })) })), choices, free: true, ...(secret ? { noSuggestion: "Friday doesn't suggest answers about keys or passwords." } : {}) },
         act: { do: "say", sid: state.id, lane, asks },
         context,
         ...tool,
@@ -283,8 +286,11 @@ export function needsIn(state: SessionState, events: SessionEvent[], me: string,
     } else if (a.kind === "decision" && !a.lane && Object.values(state.groupAsks ?? {}).some((g) => g.seq === a.seq)) {
       // What a group of linked threads put to the person (group-run.ts): its two choices, as the card in the parent has them.
       const [id, g] = Object.entries(state.groupAsks!).find(([, x]) => x.seq === a.seq)!;
-      const choices = g.kind === "budget" ? [{ label: "Double the budget", value: "raise" }, { label: "Keep it paused", value: "stop" }] : g.kind === "clash" ? clashActs().map((x) => ({ label: x.label, value: x.choice })) : g.kind === "stuck" && g.why ? stallActs(g.why).map((x) => ({ label: x.label, value: x.choice })) : [{ label: "Try another tool", value: "tool" }, { label: "Take it over", value: "takeover" }];
+      const choices = groupChoices(g);
       out.push({ need: { ...base(a, "decision", g.title, g.what), choices, free: false }, act: { do: "group", sid: state.id, id } });
+    } else if (a.kind === "decision" && a.switch) {
+      // A crew mate waiting to go on with a fallback (crew-limits.ts): its card's answers.
+      out.push({ need: { ...base(a, "decision", who, a.text), choices: a.choices ?? [], free: false }, act: { do: "switch", mate: a.switch.mate } });
     } else if (a.kind === "ask") {
       // A message from another session, held for someone who steers this agent.
       const h = (state.peersHeld ?? []).find((x) => x.seq === a.seq && x.lane === lane);
@@ -302,7 +308,7 @@ export function needsIn(state: SessionState, events: SessionEvent[], me: string,
       const always = alwaysOffer(state, me, lane);
       out.push({
         // A crew mate's go-ahead for one thing (guardrails.ts; a click in Chrome, chrome-link.ts) says what that thing is, as its card in the session does.
-        need: { ...base(a, "approval", who, a.text), ...(ap.items.length > 1 || (ap.guard && ap.items[0]) ? { detail: ap.items.join("\n") } : {}), choices, free: true, command, ...(rule ? { suggestion: rule } : {}), ...(always ? { always } : {}) },
+        need: { ...base(a, "approval", who, a.text), ...(ap.items.length > 1 || (ap.guard && ap.items[0]) ? { detail: ap.items.join("\n") } : {}), choices, free: true, command, ...(ap.live ? { live: true as const } : {}), ...(rule ? { suggestion: rule } : {}), ...(always ? { always } : {}) },
         act: { do: "approve", sid: state.id, lane, id: ap.id },
         context,
         ...tool,
@@ -549,6 +555,9 @@ export function parseSuggestion(text: string, f: Found): Suggestion | null {
   }
 }
 
+/** The event an item of a session is about, from its id. */
+const seqOf = (id: string) => Number(id.split("~").at(-1));
+
 export class NeedsYou {
   constructor(private d: NeedsDeps) {}
 
@@ -581,7 +590,11 @@ export class NeedsYou {
         found.push(...needsIn(state, events, me.id));
       }),
     );
-    if (this.d.workflows) for (const a of await this.d.workflows.asks().catch(() => [] as WorkflowAskLike[])) found.push(workflowNeed(a));
+    if (this.d.workflows) for (const a of await this.d.workflows.asks().catch(() => [] as WorkflowAskLike[])) {
+      // Its room was deleted: nothing there to say OK to.
+      if (a.sid && (await this.d.store.buried(a.sid).catch(() => false))) continue;
+      found.push(workflowNeed(a));
+    }
     if (this.d.prCommands) for (const a of await this.d.prCommands.asks().catch(() => [] as PrAskLike[])) found.push(prAskNeed(a));
     if (this.d.ship) for (const a of await this.d.ship.asks().catch(() => [] as ShipAskLike[])) found.push(shipNeed(a));
     if (this.d.crew && wid) {
@@ -653,6 +666,22 @@ export class NeedsYou {
     }
   }
 
+  /**
+   * "Dismiss": gone for good and for everywhere, with nothing sent to its agent. An ask is cleared in its session (core.ts
+   * ask.dismiss); anything else is only this person's list, as "Not now" is.
+   */
+  async drop(me: Me, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const m = /^([^~]+)~([^~]+)~(approval|question|ask)~(\d+)$/.exec(id);
+    if (!m) return (await this.dismiss(me, id), { ok: true });
+    // Its agent's tool is standing still on it, so it stays in its session: only off this person's list.
+    const state = await this.d.store.state(m[1]!).catch(() => null);
+    if (state?.approvals[m[2]!]?.live) return (await this.dismiss(me, id), { ok: true });
+    // A message from another session held for you, listed on the phone as an ask: only put off, as it has its own Turn it down.
+    if (state?.peersHeld?.some((h) => h.lane === m[2] && h.seq === Number(m[4]))) return (await this.dismiss(me, `${m[1]}~${m[2]}~held~${m[4]}`), { ok: true });
+    const r = await this.d.handle(m[1]!, me, { type: "ask.dismiss", lane: m[2]!, seq: Number(m[4]) });
+    return r.ok ? { ok: true } : { ok: false, error: r.error ?? "Couldn't dismiss it." };
+  }
+
   /** "Not now": off this person's queue; a new wait is a new item, so it comes back when the agent asks again. */
   async dismiss(me: Me, id: string): Promise<void> {
     const k = this.key("off", me.id);
@@ -684,7 +713,8 @@ export class NeedsYou {
     try {
       switch (a.do) {
         case "say":
-          await run(a.sid, { type: "instruct", text, lane: a.lane });
+          // Tied to the question it answers: one that closed meanwhile takes no answer (core.ts instruct).
+          await run(a.sid, { type: "instruct", text, lane: a.lane, ...(n.kind === "question" || n.kind === "ask" ? { answers: seqOf(id) } : {}) });
           break;
         case "approve":
           // Always allow ticked: the allow list takes its commands first, as the thread's card does, so a list that refuses them
@@ -700,7 +730,7 @@ export class NeedsYou {
           if (!choice) await run(a.sid, { type: "instruct", text, lane: a.lane });
           break;
         case "plan":
-          await run(a.sid, choice ? { type: "plan.approve", lane: a.lane } : { type: "plan.review", verdict: "changes", note: text, lane: a.lane });
+          await run(a.sid, choice ? { type: "plan.approve", lane: a.lane, plan: seqOf(id) } : { type: "plan.review", verdict: "changes", note: text, lane: a.lane });
           break;
         case "peer":
           await run(a.sid, { type: "peer.settle", id: a.id, deliver: answer === "yes", lane: a.lane });
@@ -719,6 +749,10 @@ export class NeedsYou {
           break;
         case "crew":
           await this.d.crew!.answer(wid, me, a.ask, choice ? answer === "yes" : true, choice ? undefined : text);
+          break;
+        case "switch":
+          if (!this.d.switches) return { ok: false, status: 400, error: "Open it to answer." };
+          await this.d.switches.answer(wid, me, a.mate, answer !== "no", answer.startsWith("to:") ? answer.slice(3) : undefined);
           break;
         case "workflow":
           // Your own words: a no, with what to change, as the canvas's Say no takes it.

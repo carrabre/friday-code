@@ -129,7 +129,7 @@ export function tailOf(output: string, lines = 30, max = 2500): string {
 }
 
 /** A shell call's command, whatever the tool named it. */
-function commandOf(name: string, raw: string): string {
+export function commandOf(name: string, raw: string): string {
   if (!/^(run_command|shell|bash|exec_command|local_shell)$/i.test(name)) return "";
   try {
     const a = JSON.parse(raw || "{}") as { command?: unknown; cmd?: unknown };

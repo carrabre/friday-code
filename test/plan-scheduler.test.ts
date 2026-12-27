@@ -1,7 +1,7 @@
 // The plan-aware scheduler (plan-scheduler.ts; spec 24 wave 5, Arun 2026-12-08): the crew's own work against its tool's window.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dueHeld, heldKey, schedule, tightWindow, wakeUrgent, type CrewWork, type Held } from "../src/plan-scheduler.js";
+import { againHeld, dueHeld, heldKey, schedule, tightWindow, wakeUrgent, type CrewWork, type Held } from "../src/plan-scheduler.js";
 import { cleanCheckIn } from "../src/teammate-checkins.js";
 
 const now = Date.parse("2026-12-08T13:00:00Z");
@@ -40,4 +40,15 @@ test("what woke a mate is urgent when someone waits on it; a routine is when the
   assert.equal(wakeUrgent({ kind: "page", url: "https://x.dev", hours: 6 }), false);
   assert.equal(cleanCheckIn({ text: "x", every: "daily", urgent: true }, "r1")!.urgent, true);
   assert.equal(cleanCheckIn({ text: "x", every: "daily", urgent: "yes" }, "r1")!.urgent, undefined);
+});
+
+test("held work that couldn't be started is held again, with what came meanwhile, and not for good", () => {
+  let h: Held | null = { ...work, kind: "wake", until: now, line: "", ask: "first", at: 0 };
+  const again = againHeld(h, now)!;
+  assert.deepEqual([again.until, again.tries, again.ask], [now + 60_000, 1, "first"]);
+  const both = againHeld(h, now, { ...h, ask: "second" })!;
+  assert.match(both.ask, /first[\s\S]*second/);
+  let n = 0;
+  while (h && n < 50) (h = againHeld(h, now)), n++;
+  assert.equal(n, 10);
 });

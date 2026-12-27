@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { accountEnv, preferredAccount } from "./accounts.js";
+import { claudeSettings } from "./claude-settings.js";
 import { childEnv, findBin, launcher } from "./adapters.js";
 import { anthropicKey } from "./own-models.js";
 import { execCli } from "./spawn-cli.js";
@@ -130,8 +131,9 @@ async function askClaudeCode(): Promise<{ state: MythosState; why?: string }> {
   const how = await launcher(bin);
   const account = await preferredAccount("claude").catch(() => undefined);
   const env = { ...childEnv(), ...how.env, ...accountEnv("claude", account) };
+  const own = await claudeSettings(account);
   // One turn, no tools, no MCP servers, nothing kept, a one-line system prompt: the cheapest turn Claude Code runs.
-  const args = [...how.prefix, "-p", PROMPT, "--model", MYTHOS_MODEL, "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--system-prompt", "Reply with the word ok.", "--tools", ""];
+  const args = [...how.prefix, "-p", PROMPT, "--model", MYTHOS_MODEL, ...(own ? ["--settings", own.file] : []), "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--system-prompt", "Reply with the word ok.", "--tools", ""];
   const started = Date.now();
   const r = await execCli(how.command, args, { env, cwd: tmpdir(), timeoutMs: PROBE_MS });
   return fromClaudeRun({ ...r, timedOut: r.code === -1 && Date.now() - started >= PROBE_MS - 500 });

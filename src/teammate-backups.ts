@@ -1,4 +1,4 @@
-import { EFFORT_LEVELS, ENGINE_MODEL_INFO, ENGINE_TOOLS, isEngineEffort, type EngineEffort, type EngineTool } from "./types.js";
+import { ACP_EFFORT_TOOLS, ENGINE_TOOLS, modelFits, takesEffort, type EngineEffort, type EngineTool } from "./types.js";
 import type { Teammate } from "./teammates.js";
 
 /**
@@ -10,9 +10,9 @@ import type { Teammate } from "./teammates.js";
  */
 export interface Fallback {
   tool: EngineTool;
-  /** One of that tool's models (ENGINE_MODEL_INFO), "auto" where it routes; absent is its default. */
+  /** One of that tool's models (modelFits), "auto" where it routes; absent is its default. */
   model?: string;
-  /** A level that tool takes (EFFORT_LEVELS); absent is the tool's own (Auto). */
+  /** A level that tool takes (takesEffort); absent is the tool's own (Auto). */
   effort?: EngineEffort;
 }
 
@@ -43,7 +43,7 @@ export const MAX_BACKUPS = 4;
 
 /**
  * A fallback list as the page sent it, checked: tools Friday knows, each once, never its own or Friday's own models, at most
- * MAX_BACKUPS; a model kept only if that tool has it, an effort only if that tool takes it.
+ * MAX_BACKUPS; a model kept only if that tool can have it (modelFits), an effort only if that tool takes it.
  */
 export function cleanBackups(v: unknown, own: string, tools: readonly string[] = ENGINE_TOOLS): Fallback[] {
   if (!Array.isArray(v)) return [];
@@ -53,8 +53,9 @@ export function cleanBackups(v: unknown, own: string, tools: readonly string[] =
     const tool = typeof o?.tool === "string" ? o.tool : "";
     if (!tools.includes(tool) || tool === own || tool === "friday" || out.some((f) => f.tool === tool)) continue;
     const t = tool as EngineTool;
-    const model = typeof o!.model === "string" && ENGINE_MODEL_INFO[t]?.some((m) => m.id === o!.model) ? o!.model : undefined;
-    const effort = isEngineEffort(o!.effort) && (EFFORT_LEVELS[t] ?? []).includes(o!.effort) ? o!.effort : undefined;
+    const model = modelFits(t, o!.model) ? o!.model : undefined;
+    // A level picked for a model that isn't kept goes with it, where levels are each model's own (ACP_EFFORT_TOOLS).
+    const effort = takesEffort(t, o!.effort) && (!o!.model || model || !ACP_EFFORT_TOOLS.has(t)) ? o!.effort : undefined;
     out.push({ tool: t, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
     if (out.length >= MAX_BACKUPS) break;
   }

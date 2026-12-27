@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BellIcon, CheckIcon, ClockIcon, HandIcon, TriangleAlertIcon, WandSparklesIcon } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { api } from "./api.js";
 import type { Identity } from "./storage.js";
+import { ownVoice } from "./read-aloud.js";
+import { voicePrefs } from "./voice-prefs.js";
 import { refreshTeam, useTeamNow } from "./Teammates.js";
 import { INITIATIVE_BLURBS, INITIATIVE_NAMES, initiativeOf, type Initiative } from "../mate-initiative-words.js";
 
@@ -52,6 +54,29 @@ export function MateSpeaks({ identity, id, name }: { identity: Identity; id: str
       setDoneBusy(false);
     }
   };
+  // Read aloud in the computer's own voice; said when it has none for the language.
+  const [aloudBusy, setAloudBusy] = useState(false);
+  const [mute, setMute] = useState(false);
+  useEffect(() => {
+    if (typeof speechSynthesis === "undefined") return setMute(true);
+    const look = () => setMute(!ownVoice(speechSynthesis.getVoices(), voicePrefs().language));
+    look();
+    speechSynthesis.addEventListener?.("voiceschanged", look);
+    return () => speechSynthesis.removeEventListener?.("voiceschanged", look);
+  }, []);
+  const setAloud = async (on: boolean) => {
+    if (aloudBusy) return;
+    setAloudBusy(true);
+    setError("");
+    try {
+      await api(identity, `/api/teammates/${encodeURIComponent(id)}/read-aloud`, { method: "POST", body: JSON.stringify({ on }), headers: { "Content-Type": "application/json" } });
+      await refreshTeam(identity);
+    } catch (e) {
+      setError((e as Error).message || "That didn't save.");
+    } finally {
+      setAloudBusy(false);
+    }
+  };
   return (
     <div className="tm-form tm-form-inline" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       <fieldset className="tm-where tm-access" style={{ margin: 0 }} disabled={busy}>
@@ -79,6 +104,19 @@ export function MateSpeaks({ identity, id, name }: { identity: Identity; id: str
           </small>
         )}
       </fieldset>
+      <section className="tm-phone" aria-label="Voice">
+        <ul className="tm-phone-list">
+          <li className="tm-phone-row">
+            <label className="tm-phone-sw">
+              <span className="tm-access-text">
+                <span className="tm-access-name">Read answers aloud</span>
+                <span className="tm-access-blurb">{mute ? "This computer has no voice of its own for your language" : "While its page is open. Escape stops it"}</span>
+              </span>
+              <Switch aria-label="Read answers aloud" checked={!!m?.readAloud} disabled={aloudBusy || (mute && !m?.readAloud)} onCheckedChange={(on) => void setAloud(on)} />
+            </label>
+          </li>
+        </ul>
+      </section>
       <section className="tm-phone" aria-label="What reaches your phone">
         <h4 className="tm-phone-h">What reaches your phone</h4>
         <ul className="tm-phone-list">

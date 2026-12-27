@@ -55,6 +55,16 @@ test("Claude Code: each tool call it starts writing is said, counted by subagent
   assert.deepEqual(parse(ev({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"file_path":"/w/src/lib.rs","content":"' } })), [{ kind: "delta", channel: "tool", text: "Writing lib.rs" }]);
 });
 
+test("Claude Code: a turn's first thinking is said as it starts, not once its words come", () => {
+  const parse = claude.parser({ prompt: "hi", system: "", mode: "full" } as unknown as TurnSpec);
+  const ev = (event: unknown, parent: string | null = null) => JSON.stringify({ type: "stream_event", event, parent_tool_use_id: parent });
+  const thinks = { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } };
+  assert.deepEqual(parse(ev(thinks, "t1")), [], "a subagent's is its own");
+  assert.deepEqual(parse(ev(thinks)), [{ kind: "delta", channel: "tool", text: "Thinking about what to do next" }]);
+  assert.deepEqual(parse(ev({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "So" } })), [{ kind: "delta", channel: "reasoning", text: "So" }]);
+  assert.deepEqual(parse(ev(thinks)), [], "between steps the line says what it is going over");
+});
+
 test("the page: the step being written out replaces the last one said, and its words, thinking or the step itself end it", () => {
   const d = (text: string, channel?: "text" | "reasoning" | "tool") => ({ kind: "delta" as const, text, ...(channel ? { channel } : {}) });
   const feed = (msgs: Parameters<typeof streamsAfter>[1][], from: Streams = {}) => msgs.reduce(streamsAfter, from);

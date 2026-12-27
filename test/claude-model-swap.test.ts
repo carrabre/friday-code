@@ -36,8 +36,8 @@ async function fake(t: test.TestContext) {
   return bin;
 }
 
-async function turn(warm: WarmClaude, bin: string, model: string | null, env: Record<string, string> = {}): Promise<[string, string]> {
-  const child = warm.start(process.execPath, [bin, "-p", ...(model ? ["--model", model] : []), "--permission-mode", "acceptEdits"], { env: { ...process.env, ...env } as Record<string, string> });
+async function turn(warm: WarmClaude, bin: string, model: string | null, env: Record<string, string> = {}, read?: string): Promise<[string, string]> {
+  const child = warm.start(process.execPath, [bin, "-p", ...(model ? ["--model", model] : []), "--permission-mode", "acceptEdits"], { env: { ...process.env, ...env } as Record<string, string>, ...(read ? { read } : {}) });
   const lines: string[] = [];
   child.stdout!.on("data", (d: Buffer) => lines.push(...String(d).split("\n").filter(Boolean)));
   child.stdin!.end("hi");
@@ -65,6 +65,17 @@ test("Auto picking another model switches the kept Claude Code, the same process
   assert.equal(m1, "opus");
   assert.deepEqual([pid2, m2], [pid1, "sonnet"], "switched in place, not started again");
   assert.deepEqual([pid3, m3], [pid1, "default"], "and back to its default");
+});
+
+test("with a settings file, back to no model picked is a new process, so the file's own model is the one used", { skip: process.platform === "win32" }, async (t) => {
+  const bin = await fake(t);
+  const warm = new WarmClaude();
+  t.after(() => warm.close());
+  const [pid1] = await turn(warm, bin, "opus", {}, "1-2");
+  assert.deepEqual(await turn(warm, bin, "sonnet", {}, "1-2"), [pid1, "sonnet"]);
+  const [pid3] = await turn(warm, bin, null, {}, "1-2");
+  assert.notEqual(pid3, pid1);
+  assert.notEqual((await turn(warm, bin, null, {}, "9-2"))[0], pid3, "nor kept once the file changed");
 });
 
 test("one that refuses the switch is started afresh on the next turn", { skip: process.platform === "win32" }, async (t) => {

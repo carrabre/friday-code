@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { goalRequest } from "../src/goal.js";
 import { answerable, AWAY_ANSWER, CHECK_BEFORE_DONE, ASK_LESS, doneInTask, doneNudge, failedVerdicts, parseDone, readRepoFacts, repoBriefText, riskyChange, splitHold, splitWay, madeFolder, emptyMadeFolder, strayFiles, switchNote, turnEvidence, wantsDone } from "../src/agentic.js";
 import { SYSTEM_NOTE } from "../src/engine/hub.js";
 import { keepGoingNote, mayKeepGoing, MAX_KEEP_GOING } from "../src/keep-going.js";
@@ -54,6 +55,32 @@ test("item 2: the judge's evidence is the run's commands, files and last words",
   assert.equal(ev.answer, "Done: the parser is in.");
   assert.equal(ev.tests, "pass");
   assert.deepEqual(ev.commands, [{ command: "npm test", ok: true }]);
+});
+
+test("item 2: the judge knows a page was opened in the Preview, so it doesn't send finished work back for a screenshot", () => {
+  // 2026-12-26: told only of commands, it held "let me see it" twice a turn for a picture no tool there could take.
+  const events = log([
+    ...start,
+    [tool, { type: "preview.asked", url: "http://localhost:4000/" } as EventBody],
+    [tool, said("The heading is changed and the page is open in the Preview.")],
+  ]);
+  const ev = turnEvidence(events, project("s", events), MAIN_LANE, 3);
+  assert.equal(ev.shown, "http://localhost:4000/");
+  assert.equal(ev.looked, undefined);
+  assert.match(goalRequest({ text: "- the page is shown" }, ev).prompt, /Preview panel beside the person's chat: http:\/\/localhost:4000\/\. .*Ask for a screenshot only when the goal itself asks for one/);
+  const looked = log([
+    ...start,
+    // The iOS app is asked for before it is built, so asking shows nothing yet.
+    [tool, { type: "preview.asked", ios: true } as EventBody],
+    [tool, { type: "agent.message", text: "", toolCalls: [{ id: "p1", name: "mcp__friday__preview_screenshot", arguments: JSON.stringify({ url: "http://localhost:3000/old" }) }] }],
+    [tool, { type: "tool.result", callId: "p1", name: "mcp__friday__preview_screenshot", output: "", isError: false } as EventBody],
+  ]);
+  const seen = turnEvidence(looked, project("s", looked), MAIN_LANE, 3);
+  assert.equal(seen.shown, undefined);
+  assert.deepEqual(seen.looked, ["http://localhost:3000/old"], "what it looked at, by its own address");
+  const none = turnEvidence(log([...start]), project("s", log([...start])), MAIN_LANE, 3);
+  assert.equal(none.shown, undefined);
+  assert.doesNotMatch(goalRequest({ text: "- tests pass" }, none).prompt, /Preview/);
 });
 
 test("item 3: a heavy task splits by itself only under Full access, is offered otherwise, and never where it doesn't belong", () => {

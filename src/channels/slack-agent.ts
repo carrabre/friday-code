@@ -631,7 +631,7 @@ export class SlackAgent implements SideAdapter {
         const r = await this.d.bridge.approve(v.sid!, v.id!, v.a !== "0", { task: v.a === "task", lane: v.lane, side: "slack" });
         await done(r.ok ? (v.a === "0" ? `Denied by ${by.name}.` : v.a === "task" ? `Allowed for this task by ${by.name}.` : `Approved by ${by.name}.`) : r.error);
       } else if (v.k === "q") {
-        const r = await this.d.bridge.answer(v.sid!, v.t!, { lane: v.lane, side: "slack" });
+        const r = await this.d.bridge.answer(v.sid!, v.t!, { lane: v.lane, side: "slack", ...(Number(v.q) ? { seq: Number(v.q) } : {}) });
         await done(r.ok ? `${by.name} answered: ${v.t}` : r.error);
       } else if (v.k === "stop") {
         const r = await this.d.bridge.stop(v.sid!);
@@ -1256,7 +1256,7 @@ export class SlackAgent implements SideAdapter {
   private async askQuestion(channel: string, thread: string, sid: string, u: Extract<Update, { kind: "question" }>): Promise<void> {
     await this.api.post(channel, `${u.agent} asks: ${u.question}`, {
       ...(thread ? { thread } : {}),
-      blocks: [section(`*${u.agent} asks:* ${toMrkdwn(u.question)}`), ...(u.options.length ? [{ type: "actions", elements: u.options.slice(0, 5).map((o) => btn(o, { k: "q", sid, t: o.slice(0, 1500), lane: u.lane })) }] : []), context(thread ? "Or reply in this thread." : "Or answer in Friday.")],
+      blocks: [section(`*${u.agent} asks:* ${toMrkdwn(u.question)}`), ...(u.options.length ? [{ type: "actions", elements: u.options.slice(0, 5).map((o) => btn(o, { k: "q", sid, t: o.slice(0, 1500), lane: u.lane, ...(u.seq ? { q: String(u.seq) } : {}) })) }] : []), context(thread ? "Or reply in this thread." : "Or answer in Friday.")],
     });
   }
 

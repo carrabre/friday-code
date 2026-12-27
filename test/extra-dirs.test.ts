@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { ADAPTERS, codexExec, withDirs, type AdapterOut, type TurnSpec } from "../src/runner/adapters.js";
 import { savedDirs, startDirs } from "../src/runner/extra-dirs.js";
 import { callHost } from "../src/runner/local-api.js";
+import { SCREEN_OFF_NOTE } from "../src/screen-commands.js";
 import { Runner } from "../src/runner/runner.js";
 
 let dir = "";
@@ -94,7 +95,11 @@ test("a tool with no flag hears the other folders in its standing note; one with
   assert.deepEqual(turn("claude").dirs, dirs);
   const none = new Runner({ server: "http://127.0.0.1:1", session: "s", invite: "i", userId: "u", name: "Ada", tool: "cursor", cwd: dir, mode: "full" });
   const plain = (none as unknown as { spec(p: string, s: string, m: string[]): TurnSpec }).spec("Go", "Standing note", []);
-  assert.equal(plain.system, "Standing note");
+  // Cursor never asks Friday before a command, so it alone hears of the screen, in one sentence; a tool that is checked never does.
+  assert.equal(plain.system, `Standing note\n\n${SCREEN_OFF_NOTE}`);
+  assert.ok(SCREEN_OFF_NOTE.length < 120 && SCREEN_OFF_NOTE.split(". ").length === 1);
+  const note = (tool: "cursor" | "copilot" | "grok" | "codex" | "opencode", mode: "full" | "edits") => (new Runner({ server: "http://127.0.0.1:1", session: "s", invite: "i", userId: "u", name: "Ada", tool, cwd: dir, mode }) as unknown as { spec(p: string, s: string, m: string[]): TurnSpec }).spec("Go", "Standing note", []).system;
+  assert.deepEqual([note("copilot", "full"), note("grok", "full"), note("codex", "full"), note("opencode", "edits")], Array(4).fill("Standing note"));
   assert.equal(plain.dirs, undefined);
 });
 

@@ -33,9 +33,25 @@ export interface Inputs {
   routines: string;
   memory: string;
   apps: string;
+  /** The rest of the crew, for the one that leads it: who is stuck, failed or waits on the person. */
+  crew: string;
 }
 
-export const EMPTY_INPUTS: Inputs = { room: "", wakes: "", goals: "", routines: "", memory: "", apps: "" };
+/** How soon a meeting is worth getting ready for: it turns up as new then, though it was on the calendar all along. */
+export const SOON_MS = 3 * 3600_000;
+/** What is on within SOON_MS of now, from a calendar's items; an all-day one, or one whose time can't be read, isn't. */
+export function soonOf(items: readonly { title: string; start: string }[], now: number): string[] {
+  return items.flatMap((i) => {
+    const at = /\d[T ]\d{1,2}:\d{2}/.test(i.start) ? Date.parse(i.start) : NaN;
+    return at > now && at - now <= SOON_MS ? [`Soon: ${i.title}, at ${i.start}`] : [];
+  });
+}
+/** One line a mate for the lead, only those something is wrong with. */
+export function crewLines(all: readonly { name: string; failed?: string; asks?: string; waits?: string }[]): string {
+  return all.flatMap((m) => (m.asks ? [`${m.name} waits for their answer: ${m.asks}`] : m.waits ? [`${m.name} waits for their go-ahead: ${m.waits}`] : m.failed ? [`${m.name}'s last turn failed: ${m.failed}`] : [])).slice(0, 8).join("\n");
+}
+
+export const EMPTY_INPUTS: Inputs = { room: "", wakes: "", goals: "", routines: "", memory: "", apps: "", crew: "" };
 
 /** Where a pass would speak: the person's own chat, or a room others share (where nothing from their own apps is read or said). */
 export interface Place {
@@ -45,12 +61,12 @@ export interface Place {
 }
 
 /** What goes into the hash and the prompt: a shared room has none of the person's own apps in it. */
-export const inputsFor = (i: Inputs, shared: boolean): Inputs => (shared ? { ...i, apps: "" } : i);
+export const inputsFor = (i: Inputs, shared: boolean): Inputs => (shared ? { ...i, apps: "", crew: "" } : i);
 
 /** A hash of what changed, as the same words in the same parts always give the same one; nothing to read gives "". */
 export function hashOf(i: Inputs): string {
   if (!Object.values(i).some((v) => v.trim())) return "";
-  return createHash("sha1").update(JSON.stringify([i.room, i.wakes, i.goals, i.routines, i.memory, i.apps])).digest("hex").slice(0, 16);
+  return createHash("sha1").update(JSON.stringify([i.room, i.wakes, i.goals, i.routines, i.memory, i.apps, ...(i.crew ? [i.crew] : [])])).digest("hex").slice(0, 16);
 }
 
 // ── Its record ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -104,6 +120,8 @@ export function checkAsk(t: Pick<Teammate, "name" | "role">, mode: Initiative, i
     `You are ${t.name}, a crew mate${t.role ? ` (${clip(t.role, 200)})` : ""}. You are deciding whether to speak up to the person you work for.`,
     "Silence is the usual answer: speak only when it is worth their time and they would thank you for it. Never repeat what you already said. Never restate what they already know.",
     rule,
+    ...(/^Soon: /m.test(i.apps) && mode === "offers" ? ["A meeting marked Soon starts within three hours. If you could get them ready for it (who is coming, what was last said, what to decide), offer that."] : []),
+    ...(i.crew ? ["You lead the crew. When a mate is stuck and you can help it on, offer that; when only the person can, say which mate and what it needs in one note."] : []),
     "`text` is one or two short sentences, plain words, no greetings, no dashes, no emoji, written to them as you.",
     `Reply with one line of JSON only: ${may}.`,
   ].join("\n");
@@ -116,6 +134,7 @@ export function checkAsk(t: Pick<Teammate, "name" | "role">, mode: Initiative, i
     part("Your routines", i.routines),
     part("Your memory", i.memory),
     part("Their apps (inbox, calendar)", i.apps),
+    part("The rest of the crew, which you lead", i.crew),
   ]
     .filter(Boolean)
     .join("\n");
@@ -215,7 +234,9 @@ export function crewInitiative(d: InitiativeDeps) {
     if (!place) return { did: "skipped", why: "no chat" };
     const at = now();
     const st = await d.state(t.id);
-    if (!o.force && !lookDue(st, at, d.present(), !!o.woke)) return { did: "skipped", why: "not due" };
+    // Just hired, its first turn is where it looks round and offers (mate-first.ts): not a second time beside it.
+    const never = !st.at && at - t.created < lookEveryMs(d.present());
+    if (!o.force && (never || !lookDue(st, at, d.present(), !!o.woke))) return { did: "skipped", why: "not due" };
     if (notesToday(st, at, d.tz?.()) >= NOTES_PER_DAY) return { did: "skipped", why: "daily cap" };
     if (await d.held(t)) return { did: "skipped", why: "on hold" };
     const inputs = inputsFor(await d.read(t, st.at, place.shared), place.shared);
@@ -309,7 +330,9 @@ export function crewInitiative(d: InitiativeDeps) {
     if (why === "open") return { output: "That offer is already waiting on the person: don't offer it again." };
     if (why === "added") return { output: "The person already said go ahead to that." };
     if (why === "cooling") return { output: "The person said not now to that within the last 14 days. Carry on without it." };
-    const r = await sg.offer(place.sid, place.lane, t, "offer", clip(task, 220), { task: clip(task, 1200), shared: place.shared }, key, "Take this on?");
+    // The card says what the mate would tell them, under a short name; the whole instruction is kept for Go ahead.
+    const title = clip(plainSay(typeof a.title === "string" ? a.title : ""), 60) || "Take this on?";
+    const r = await sg.offer(place.sid, place.lane, t, "offer", text, { task: clip(task, 1200), shared: place.shared }, key, title);
     if (r.isError || !r.id) return r;
     await d.save(t.id, { ...st, day: dayKey(at, d.tz?.()), notes: notesToday(st, at, d.tz?.()) + 1 });
     return { output: "Put to the person as a card: Go ahead or Not now. Don't start the work: it begins only if they say go ahead." };
@@ -330,4 +353,4 @@ export type CrewInitiative = ReturnType<typeof crewInitiative>;
 
 /** The mate's note on how to use offer_work (read into its instructions with every turn): short, and the rule that matters. */
 export const INITIATIVE_NOTE =
-  "When you see work worth doing that nobody asked for, offer it instead of doing it: offer_work (a sentence to tell them, and the complete instruction you would work from). It shows as a card, Go ahead or Not now, and you start only if they say go ahead. Offer rarely, and never the same thing twice.";
+  "When you see work worth doing that nobody asked for, offer it instead of doing it: offer_work (a short title, a sentence to tell them, and the complete instruction you would work from). It shows as a card, Go ahead or Not now, and you start only if they say go ahead. Offer rarely, and never the same thing twice.";

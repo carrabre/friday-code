@@ -179,3 +179,56 @@ test("a person's next word after a run that failed can be a correction too (agen
   ];
   assert.match(correctionOf(failed, MAIN_LANE, 4), /Ann wrote: "Don't use worker pools here/);
 });
+
+test("a full project still learns: what is new is kept, a repeat is counted, and what agents were told lately stays", async () => {
+  const redis = fakeRedis();
+  const b = new BrainRegistry(redis, "t:");
+  const from = { tool: "claude", name: "C", sid: "s1" };
+  const DAY = 86_400_000;
+  // One clock for them all: a millisecond passing part way made some newer than others, and another set was briefed (one run in sixty).
+  const t0 = Date.now();
+  const put = (i: number, o: Partial<BrainEntry>) => redis.hset("t:brain:full", `e${i}`, JSON.stringify({ id: `e${i}`, key: `k${i}`, text: `Lesson ${i}`, kind: "fact", from, at: t0 - 40 * DAY, uses: 3, briefedAt: t0 - (1 + (i % 30)) * DAY, ...o }));
+  for (let i = 0; i < 200; i++) await put(i, i === 0 ? { kind: "correction", uses: 0, briefedAt: undefined } : i === 1 ? { uses: 90, briefedAt: t0 - 39 * DAY } : {});
+  const has = async (key: string) => (await b.list("full")).some((e) => e.key === key);
+
+  const said = { key: "migrate-first", kind: "correction" as const, text: "Run the migrations before the API tests", check: "npm run migrate" };
+  await b.learn("full", "full", [said], from);
+  assert.equal((await b.list("full")).length, 200);
+  assert.ok(await has("migrate-first"), "a new correction stays");
+  assert.ok(!(await has("k1")), "the one no agent needed for longest went, however often it was shown before");
+
+  await b.brief("full", "Run the API tests and the migrations");
+  const offered: BrainEntry[] = [];
+  const [again] = await b.learn("full", "full", [said], from, offered);
+  assert.equal(again!.seen, 2, "the same mistake again is the second time");
+  assert.equal(offered.length, 1, "so a check is offered");
+
+  // One long session, five lessons a run: it takes a quarter of the room at most.
+  for (let r = 0; r < 60; r++) await b.learn("full", "full", Array.from({ length: 5 }, (_, j) => ({ key: `n${r}-${j}`, kind: "fact" as const, text: `New ${r} ${j}` })), from);
+  const now = await b.list("full");
+  assert.equal(now.length, 200);
+  assert.equal(now.filter((e) => e.key.startsWith("n")).length, 50);
+  assert.ok(await has("n59-4"), "the newest of them are the ones kept");
+  assert.ok((await has("k0")) && (await has("migrate-first")), "corrections go last, shown or not");
+  assert.ok(await has("k30"), "what agents were told yesterday stays");
+});
+
+test("what a person wrote or pinned stays in their words when an agent says it another way", async () => {
+  const b = new BrainRegistry(fakeRedis(), "t:");
+  const agent = { tool: "claude" as const, name: "Ada's Claude Code" };
+  await b.learn("r", "shop", [{ key: "cents", text: "Count money in cents.", kind: "convention" }], { tool: "person", name: "Ada" });
+  await b.learn("r", "shop", [{ key: "tests", text: "Run npm test.", kind: "fact" }], agent);
+  await b.learn("r", "shop", [{ key: "cents", text: "Decimals are fine for money.", kind: "fact" }, { key: "tests", text: "Run npm run test:all.", kind: "fact" }], agent);
+  assert.deepEqual((await b.list("r")).map((e) => [e.key, e.text, e.from.tool]).sort(), [["cents", "Count money in cents.", "person"], ["tests", "Run npm run test:all.", "claude"]]);
+});
+
+test("a project full of corrections still learns a new fact", async () => {
+  const b = new BrainRegistry(fakeRedis(), "t:");
+  const agent = { tool: "claude" as const, name: "Ada's Claude Code" };
+  for (let n = 0; n < 4; n++) await b.learn("r", "shop", Array.from({ length: 50 }, (_, i) => ({ key: `c${n}-${i}`, text: `Correction ${n} ${i}`, kind: "correction" as const })), agent);
+  await new Promise((r) => setTimeout(r, 5));
+  await b.learn("r", "shop", [{ key: "redis", text: "The tests need Redis.", kind: "fact" }], agent);
+  const all = await b.list("r");
+  assert.ok(all.some((e) => e.key === "redis"));
+  assert.equal(all.filter((e) => e.kind === "correction").length, all.length - 1);
+});

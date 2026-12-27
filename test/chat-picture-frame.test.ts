@@ -62,3 +62,61 @@ test("a picture that can't load says so, never an empty frame", async () => {
   assert.match(String(gone.getAttribute?.("aria-label") ?? ""), /not on this computer/);
   await act(async () => root.unmount());
 });
+
+test("deleted on this page, it says so wherever it is shown; only one the session serves can be", async () => {
+  const el = container();
+  const root = createRoot(el as never);
+  const src = "/api/sessions/s/work/file?abs=%2Fa.png";
+  await act(async () => root.render(h(PictureFrame, { src, name: "Screenshot", path: "/a.png", retry: true })));
+  await act(async () => void dispatchEvent(new CustomEvent("friday:picture-gone", { detail: { src, said: "Deleted." } })));
+  assert.match(frameOf(el).className, /pic-gone/);
+  assert.match(String(frameOf(el).getAttribute?.("aria-label")), /deleted/);
+  await act(async () => root.unmount());
+  const { useDeletePicture } = await import("../src/client/picture-gone.js");
+  const seen: unknown[] = [];
+  const Ask = (p: { src: string }) => (seen.push(useDeletePicture({ src: p.src, name: "x" }, () => {}).item), null);
+  const two = createRoot(container() as never);
+  await act(async () => two.render(h(Fragment, null, h(Ask, { src }), h(Ask, { src: "https://example.com/a.png" }))));
+  assert.equal((seen[0] as { label: string }).label, "Delete picture…");
+  assert.equal(seen[1], null);
+  await act(async () => two.unmount());
+});
+
+test("one deleted before the page was opened says that in the chat and the side panel, with no Try again; one only missing still offers it", async (t) => {
+  const was = globalThis.fetch;
+  t.after(() => void (globalThis.fetch = was));
+  let status = 410;
+  globalThis.fetch = (async () => new Response("{}", { status })) as never;
+  const { default: PictureView } = await import("../src/client/PictureView.js");
+  const el = container();
+  const root = createRoot(el as never);
+  const src = "/api/sessions/s/work/file?invite=i&path=docs%2Fshot.png";
+  const again = () => find(el, (e) => e.nodeName.toLowerCase() === "button" && /Try again/.test(e.textContent ?? ""));
+  await act(async () => root.render(h(PictureFrame, { src, name: "/private/tmp/x-1/docs/shot.png", retry: true })));
+  await act(async () => (propsOf(imgOf(el)).onError as () => void)());
+  assert.equal(frameOf(el).getAttribute?.("aria-label"), "shot.png: deleted");
+  assert.match(frameOf(el).textContent ?? "", /^shot\.pngDeleted\.$/);
+  assert.equal(again(), null);
+  await act(async () => root.render(h(PictureView, { src: `${src}&v=2`, path: "docs/shot.png" })));
+  await act(async () => (propsOf(imgOf(el)).onError as () => void)());
+  assert.match(frameOf(el).textContent ?? "", /Deleted\./);
+  assert.equal(again(), null);
+  // A video there too, and the viewer.
+  const { default: LightboxView } = await import("../src/client/LightboxView.js");
+  const page = document.body as unknown as FakeElement;
+  Object.assign(globalThis, { innerWidth: 1200, innerHeight: 800 });
+  const video = (e: FakeElement) => e.nodeName.toLowerCase() === "video";
+  await act(async () => root.render(h(PictureView, { src: src.replace("shot.png", "clip.mp4"), path: "docs/clip.mp4" })));
+  await act(async () => (propsOf(find(el, video)!).onError as () => void)());
+  assert.match(el.textContent ?? "", /clip\.mp4: Deleted\./);
+  assert.equal(again(), null);
+  await act(async () => root.render(h(LightboxView, { src: `${src}&v=4`, alt: "docs/shot.png", onClose() {} })));
+  await act(async () => (propsOf(imgOf(page)).onError as () => void)());
+  assert.match(page.textContent ?? "", /shot\.png: Deleted\./);
+  assert.doesNotMatch(page.textContent ?? "", /Try again|isn't on this computer/);
+  status = 404;
+  await act(async () => root.render(h(PictureFrame, { key: "missing", src: `${src}&v=3`, name: "shot.png" })));
+  await act(async () => (propsOf(imgOf(el)).onError as () => void)());
+  assert.match(frameOf(el).textContent ?? "", /Not on this computer/);
+  await act(async () => root.unmount());
+});

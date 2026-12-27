@@ -4,9 +4,11 @@ import { carefulClass } from "./command-class.js";
 import { alwaysOffer } from "./command-allow.js";
 import { doesWords, phoneMayAlways, ruleFor } from "./mate-rules.js";
 import { carriedOn, cutShort, planLimitHit, policyFlagged } from "./limit-reset.js";
+import { clashActs, stallActs } from "./groups.js";
 import { laneName } from "./session/core.js";
 import { driverOf, taskAllowApplies, questionsTo, requestsTo, roleOf, runOf, type SessionState } from "./session/projection.js";
-import { MAIN_LANE, type EngineTool } from "./types.js";
+import { askLine } from "./crew-limits.js";
+import { ENGINE_NAMES, MAIN_LANE, type EngineTool } from "./types.js";
 import { draftingOf, livePhase, type LivePhase, type Streaming } from "./step-words.js";
 
 /**
@@ -41,8 +43,13 @@ export interface Attention {
   agent?: string;
   /** A permission request's id, so it can be answered from the list without opening the session. */
   approval?: string;
+  /** An approval its tool is standing still on: it can't be dismissed (outdated-asks.ts), only answered. */
+  live?: true;
   /** A linked thread this ask at its parent is about (a group's escalation): its row in the sidebar counts as needing you too. */
   about?: string;
+  /** A linked thread's ask at its parent (a `decision`): its id in the group, and the answers it takes (`group.act` answer). */
+  group?: string;
+  choices?: { label: string; value: string }[];
   /** What the approval is for: a command to run says "Run it", anything else "Let it", as the card in the session does. */
   command?: boolean;
   /** A command to look at before saying yes (command-class.ts carefulClass): "Don't" is the main button wherever it is asked. */
@@ -61,6 +68,21 @@ export interface Attention {
    * make this a rule". Absent: no rule to offer.
    */
   rule?: { where: "phone" | "computer"; words: string };
+  /**
+   * A crew mate waiting to go on with a fallback (crew-limits.ts), a `decision` with a lane: whose it is, what it would move from and
+   * to, the other fallbacks it could take, and when its own tool is back. Answered at POST /api/teammates/:mate/switch.
+   */
+  switch?: { mate: string; from: EngineTool; to: EngineTool; or?: EngineTool[]; until: number | null };
+}
+
+/** The answers to a crew mate's ask to go on with a fallback, as its card has them. */
+export function switchChoices(a: NonNullable<SessionState["switchAsks"]>[string]): { label: string; value: string }[] {
+  const at = a.until && a.until > Date.now() ? new Date(a.until).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "";
+  return [
+    { label: `Switch to ${ENGINE_NAMES[a.to]}`, value: "yes" },
+    ...(a.or ?? []).map((t) => ({ label: `Use ${ENGINE_NAMES[t]}`, value: `to:${t}` })),
+    { label: at ? `Wait until ${at}` : a.why === "signedOut" ? "Wait for sign-in" : "Wait for the reset", value: "no" },
+  ];
 }
 
 /**
@@ -113,7 +135,7 @@ export function attentionIn(state: SessionState, meId: string): Attention[] {
     const ask = state.approvals[lane];
     // The tool's own question while it waits (live-question.ts): a question to answer in words, as one asked at a turn's end is.
     if (ask?.questions?.length && approvers(state, lane)?.ids.includes(meId)) {
-      out.push(of("ask", `${ask.questions[0]!.question}${ask.questions.length > 1 ? ` (and ${ask.questions.length - 1} more)` : ""}`, ask.seq, lane));
+      out.push({ ...of("ask", `${ask.questions[0]!.question}${ask.questions.length > 1 ? ` (and ${ask.questions.length - 1} more)` : ""}`, ask.seq, lane), live: true });
       continue;
     }
     if (ask && approvers(state, lane)?.ids.includes(meId)) {
@@ -122,10 +144,16 @@ export function attentionIn(state: SessionState, meId: string): Attention[] {
       const text = ask.scope === "commands" && first ? `${agentName(state, lane)} wants to run ${first}${more}` : `${agentName(state, lane)} is asking before it goes on`;
       // The commands themselves, for a page that says them in plain words (the Agents page, plain-risk.ts).
       const always = alwaysOffer(state, meId, lane);
-      out.push({ ...of("approval", text, ask.seq, lane), approval: ask.id, ...(ask.scope === "commands" ? { command: true, items: ask.items.slice(0, 5), ...(taskAllowApplies(state, lane, meId) ? { forTask: true as const } : {}), ...(carefulClass(ask.items) ? { careful: true as const } : {}), ...(always ? { always } : {}) } : {}), ...ruleHint(ask) });
+      out.push({ ...of("approval", text, ask.seq, lane), approval: ask.id, ...(ask.live ? { live: true as const } : {}), ...(ask.scope === "commands" ? { command: true, items: ask.items.slice(0, 5), ...(taskAllowApplies(state, lane, meId) ? { forTask: true as const } : {}), ...(carefulClass(ask.items) ? { careful: true as const } : {}), ...(always ? { always } : {}) } : {}), ...ruleHint(ask) });
       continue;
     }
     const run = runOf(state, lane);
+    // A crew mate whose tool ran out, or is at the mark it stops at, waiting for a yes to go on with a fallback (crew-limits.ts).
+    const sw = state.switchAsks?.[lane];
+    if (sw && steersLane(state, meId, lane) && run.status !== "running") {
+      out.push({ ...of("decision", askLine(sw), sw.seq, lane), choices: switchChoices(sw), switch: { mate: sw.mate, from: sw.from, to: sw.to, ...(sw.or?.length ? { or: sw.or } : {}), until: sw.until } });
+      continue;
+    }
     // A coding tool that finished its turn on a question: it does nothing more until somebody answers.
     const asked = state.asks[lane];
     if (asked?.questions.length && run.status !== "running" && steersLane(state, meId, lane)) {
@@ -154,12 +182,20 @@ export function attentionIn(state: SessionState, meId: string): Attention[] {
   }
 
   // What a group of linked threads put to the person (spec 31 phase 3): the parent's owner answers it.
-  if (state.ownerId === meId) for (const g of Object.values(state.groupAsks ?? {})) out.push({ ...of("decision", g.what, g.seq), ...(g.sid ? { about: g.sid } : {}) });
+  if (state.ownerId === meId) for (const [id, g] of Object.entries(state.groupAsks ?? {})) out.push({ ...of("decision", g.what, g.seq), group: id, choices: groupChoices(g), ...(g.sid ? { about: g.sid } : {}) });
 
   // Somebody said your name: it waits until you say or do anything in the session (projection clears it).
   const named = state.mentions?.[meId];
   if (named) out.push(of("mention", `${named.byName}: ${named.text}`, named.seq, named.lane === MAIN_LANE ? undefined : named.lane));
   return sortAttention(out);
+}
+
+/** The answers a group of linked threads takes to what it put to the person (group-run.ts), as the card in the parent has them. */
+export function groupChoices(g: NonNullable<SessionState["groupAsks"]>[string]): { label: string; value: string }[] {
+  if (g.kind === "budget") return [{ label: "Double the budget", value: "raise" }, { label: "Keep it paused", value: "stop" }];
+  if (g.kind === "clash") return clashActs().map((x) => ({ label: x.label, value: x.choice }));
+  if (g.kind === "stuck" && g.why) return stallActs(g.why).map((x) => ({ label: x.label, value: x.choice }));
+  return [{ label: "Try another tool", value: "tool" }, { label: "Take it over", value: "takeover" }];
 }
 
 /** The worst thing in this session waiting on you, or null: one line per session, where a list of sessions is what is shown. */

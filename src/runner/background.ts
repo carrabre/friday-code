@@ -5,6 +5,7 @@ import { childEnv } from "./adapters.js";
 import { folderVars } from "./environment.js";
 import { NO_PROMPT } from "./git.js";
 import { own } from "./owned.js";
+import { spawnApart } from "./apart.js";
 
 /**
  * Commands that keep running while the agent carries on: a test watcher, a build in watch mode, a worker, a log tail.
@@ -147,7 +148,7 @@ export async function startBackground(cwd: string, command: string, opts: { sett
   if (runningCount(base) >= MAX_RUNNING) throw new Error(`${MAX_RUNNING} commands are already running in the background here. Stop one first.`);
   const win = process.platform === "win32";
   const { bin, args } = shellLine(cmd);
-  const child = spawn(bin, args, {
+  const child = spawnApart(bin, args, {
     cwd: base,
     env: { ...childEnv(), ...folderVars(base), ...NON_INTERACTIVE, NO_COLOR: "1", FORCE_COLOR: "0" },
     windowsHide: true,

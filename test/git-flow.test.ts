@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { abortOf, commitStaged, continueOf, fetchOf, flowStatusOf, GitFlowError, pushOf, syncOf } from "../src/runner/git-flow.js";
+import { abortOf, commitStaged, continueOf, fetchOf, flowStatusOf, GitFlowError, mergeOf, pushOf, syncOf } from "../src/runner/git-flow.js";
 import { midwayLabel, nextStep, type StepInput } from "../src/client/git-flow.js";
 
 /** The Changes tab's git flow (Arun, 2026-12-05: "1-5", then "ok looks good"): the next step, a staged commit, push, sync, a clash. */
@@ -35,6 +35,18 @@ async function setup(t: test.TestContext): Promise<{ r: string; other: string; b
   git(other, "config", "user.name", "Other");
   return { r, other, bare };
 }
+
+test("a merge asked for at one commit takes that commit and no other", async (t) => {
+  const { r } = await setup(t);
+  const change = async (text: string) => (await writeFile(path.join(r, "soak.py"), text), git(r, "commit", "-qam", text.trim()), git(r, "rev-parse", "HEAD"));
+  const looked = await change("one\n");
+  const later = await change("two\n");
+  const before = git(r, "rev-parse", "main");
+  for (const not of [looked, later.slice(0, 12), "", "main"]) assert.ok("error" in (await mergeOf(r, not)), not);
+  assert.equal(git(r, "rev-parse", "main"), before);
+  assert.ok("merged" in (await mergeOf(r, later)));
+  assert.equal(git(r, "rev-parse", "main"), later);
+});
 
 const base: StepInput = { staged: 0, agentFiles: 0, changed: 0, upstream: true, ahead: 0, behind: 0, origin: true, github: true, onDefault: false, prOpen: false, conflicted: 0 };
 

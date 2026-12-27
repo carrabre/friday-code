@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { dialOptions } from "./dial.js";
 import { closingSaid, keepAlive } from "../heartbeat.js";
 import { ENGINE_NAMES, ENGINE_TOOLS } from "../types.js";
-import { ADAPTERS, findBin, forgetLoginStatus, isClaudeAppBundled, loginStatusCached, loginStatusQuick } from "./adapters.js";
+import { ADAPTERS, findBin, forgetLoginStatus, isClaudeAppBundled, loginStatusCached, loginStatusQuick, signedInByKey } from "./adapters.js";
 import { callHost, machineInfo, type HostContext, type MachineInfo } from "./local-api.js";
 import { isUnknown, orElse, probeTool } from "./tool-probe.js";
 import { openCodeVersion } from "./tool-version.js";
@@ -41,6 +41,8 @@ export interface MachineTool {
   path: string | null;
   loggedIn: boolean | null;
   source: "cli" | "claude-app" | null;
+  /** Paid for by use (true) or on a plan (false), absent when it can't say: a fallback the person didn't pick is one on a plan (crew-limits.ts). */
+  metered?: boolean;
   /** Installed, but it can't run on this computer, and why. */
   unavailable?: string;
   /** Its version, for a tool whose modes depend on it (OpenCode: types.ts modeRefusal). */
@@ -48,6 +50,8 @@ export interface MachineTool {
   /** Its look failed or ran out of time (tool-probe.ts): neither found nor missing. */
   unknown?: true;
 }
+
+const meterOf = (tool: MachineTool["tool"], loggedIn: boolean | null) => ((by) => (loggedIn && by !== undefined ? { metered: by } : {}))(signedInByKey(tool));
 
 /** Re-scanned on connect and after a sign-in, since that is what changes it. */
 export async function scanTools(quick = false): Promise<MachineTool[]> {
@@ -67,6 +71,7 @@ export async function scanTools(quick = false): Promise<MachineTool[]> {
         name: ENGINE_NAMES[tool],
         path: bin,
         loggedIn,
+        ...meterOf(tool, loggedIn),
         ...(toolVersion ? { toolVersion } : {}),
         source: bin ? ((isClaudeAppBundled(bin) ? "claude-app" : "cli") as "cli" | "claude-app") : null,
         ...(unavailable ? { unavailable } : {}),
@@ -107,7 +112,7 @@ export function streamTools(onChange: (tools: MachineTool[]) => void = () => {})
         if (!t.path) return;
         const [loggedIn, toolVersion] = await Promise.all([loginStatusQuick(t.tool, t.path).catch(() => null), t.tool === "opencode" ? openCodeVersion(t.path).catch(() => null) : null]);
         if (loggedIn === null && !toolVersion) return;
-        list = list.map((x, j) => (j === i ? { ...x, loggedIn, ...(toolVersion ? { toolVersion } : {}) } : x));
+        list = list.map((x, j) => (j === i ? { ...x, loggedIn, ...meterOf(t.tool, loggedIn), ...(toolVersion ? { toolVersion } : {}) } : x));
         onChange(list);
       }),
     );
@@ -256,7 +261,7 @@ export class LinkHost {
       // Signing in is the one thing that changes what this machine offers.
       // And a sign-in run here that has just ended signed in (login.progress).
       const signedInNow = method === "login.progress" && (value as { state?: string } | null)?.state === "done";
-      if (method === "login" || method === "logout" || method === "gh-login" || method === "accounts.add" || method === "accounts.remove" || method === "accounts.prefer" || signedInNow) {
+      if (method === "login" || method === "logout" || method === "gh-login" || method === "accounts.add" || method === "accounts.remove" || method === "accounts.prefer" || method === "claude.settings.set" || signedInNow) {
         forgetLoginStatus();
         this.send({ kind: "tools", tools: await scanTools() });
       }

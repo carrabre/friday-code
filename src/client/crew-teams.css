@@ -1,5 +1,5 @@
 /* Crew teams and leads in the Agents sidebar (Arun, 2026-11-28: of the mockups, "I like A layout", the org tree, "but i dont want
-   that spinning ring status around the mascot"): pinned leads as tiles, teams with a mark in their colour, their rows hanging off a
+   that spinning ring status around the mascot"): teams with a mark in their colour, their rows hanging off a
    line in it. No ring round any face; a face breathes at work and dozes at rest, as it always has. */
 [data-color="blue"] { --tc: #5b8def; }
 [data-color="violet"] { --tc: #a07ef0; }
@@ -15,25 +15,6 @@
 .crew-seg { display: flex; gap: 2px; margin: 0 8px 6px; padding: 2px; border-radius: var(--r-md); background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .crew-seg button { flex: 1; height: 24px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-muted); font: 500 12px/1 var(--font); cursor: pointer; }
 .crew-seg button[aria-checked="true"] { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .12); }
-
-/* Leads: tiles, three across, glowing from the foot with what each does. */
-.crew-leads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 6px 8px 10px; }
-.crew-lead { position: relative; isolation: isolate; overflow: hidden; border-radius: var(--r-md); background: var(--card); box-shadow: 0 0 0 1px var(--border); transition: box-shadow .2s ease, transform .2s ease; }
-.crew-lead:hover { box-shadow: 0 0 0 1px var(--border-strong), 0 4px 12px rgb(0 0 0 / .16); transform: translateY(-1px); }
-.crew-lead[data-active] { box-shadow: 0 0 0 1px var(--border-strong); background: var(--hover); }
-.crew-lead-btn { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; padding: 14px 4px 9px; border: 0; background: none; color: var(--ink); cursor: pointer; }
-.crew-lead-name { max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-.crew-lead::before { content: ""; position: absolute; inset: auto -20% -64% -20%; z-index: -1; height: 90%; opacity: 0; filter: blur(10px); pointer-events: none; transition: opacity .4s ease; }
-/* Still, not breathing: an endless animation on a blurred layer kept the window drawing every frame (perf pass, 2026-11-29). */
-.crew-lead[data-s="working"]::before { opacity: 1; background: radial-gradient(50% 50% at 50% 50%, color-mix(in srgb, var(--live) 34%, transparent), transparent 72%); }
-.crew-lead[data-s="waiting"]::before { opacity: 1; background: radial-gradient(50% 50% at 50% 50%, color-mix(in srgb, var(--amber) 28%, transparent), transparent 72%); }
-.crew-lead[data-s="stopped"]::before { opacity: 1; background: radial-gradient(50% 50% at 50% 50%, color-mix(in srgb, var(--red) 24%, transparent), transparent 72%); }
-@keyframes crew-floor { 0%, 100% { opacity: .55; transform: scaleY(.9); } 50% { opacity: 1; transform: scaleY(1.1); } }
-.crew-lead-ask { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent); }
-.crew-lead .crew-working-orb { top: 4px; right: 4px; bottom: auto; transform: scale(.8); transform-origin: top right; }
-.crew-lead-unpin { position: absolute; top: 4px; left: 4px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-muted); opacity: 0; cursor: pointer; }
-.crew-lead:hover .crew-lead-unpin, .crew-lead-unpin:focus-visible { opacity: 1; }
-.crew-lead-unpin:hover { background: var(--hover-strong); color: var(--ink); }
 
 /* A team's head. */
 .crew-team-head { gap: 8px; min-height: 32px; color: var(--ink); font-size: 13px; }
@@ -84,8 +65,44 @@
 .crew-team-crown:hover { background: var(--hover-strong); color: var(--amber); }
 .crew-team-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .crew-team-swatch { width: 12px; height: 12px; border-radius: 4px; background: var(--tc); }
-@media (prefers-reduced-motion: reduce) { .crew-lead::before { animation: none; } }
-html.reduce-motion .crew-lead::before { animation: none; }
 /* In the head, beside the ⋯: snug, sized to its words. */
 .crew-seg.in-head { flex: none; margin: 0 2px 0 0; }
 .crew-seg.in-head button { flex: none; height: 20px; padding: 0 8px; font-size: 12px; }
+
+/* A crew mate's two lines beside a larger face (crew-row.tsx; Arun, 2026-12-26: "a grok bot inspired side bar"). */
+.crew-two-row { position: relative; }
+.crew-role { flex: none; max-width: 45%; overflow: hidden; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--text-muted); font-size: 11.5px; line-height: 17px; white-space: nowrap; text-overflow: ellipsis; }
+.crew-two-row .crew-when.s-amber { color: var(--amber); font-weight: 500; }
+.crew-two { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 17px; }
+.crew-two .crew-one-line { flex: 1; font-size: 12.5px; line-height: 17px; }
+.crew-two .crew-one-line.s-ask, [data-unread] > .crew-two .crew-one-line { color: var(--ink); }
+.crew-two .crew-one-dot { position: static; flex: none; margin: 0; }
+.crew-two-row:has(.crew-working-orb) .crew-two { padding-right: 26px; }
+.crew-two-row .crew-working-orb { right: 8px; bottom: 7px; transform: scale(.8); transform-origin: bottom right; }
+.crew-face-crown { position: absolute; right: -4px; bottom: -3px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); color: var(--card); box-shadow: 0 0 0 2px var(--sidebar-bg, var(--bg)); }
+.crew-section { display: flex; flex-direction: column; gap: 4px; }
+.oss-folder-body.crew-tree > .crew-two-row > .oss-crew-row { padding-left: 0; }
+
+/* The foot: the hidden ones, and the apps they can be given. */
+.crew-foot { display: flex; flex-direction: column; padding: 4px 2px 8px; }
+.crew-foot-hidden { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: 0; border-radius: var(--r-md); background: none; color: var(--text-muted); font: 500 12px/1 var(--font); cursor: pointer; }
+.crew-foot-hidden:hover { background: var(--hover); color: var(--ink); }
+.crew-foot-n { margin-left: auto; font-weight: 400; font-variant-numeric: tabular-nums; }
+.crew-foot-hidden:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Faces alone. */
+.oss-crew[data-faces] :is(.oss-crew-title, .crew-seg, .oss-crew-search, .oss-crew-text, .crew-acts, .crew-working-orb, .oss-folder-head, .oss-crew-none, .oss-agent-text, .crew-foot-hidden > :is(span:first-child, .crew-team-chip)) { display: none; }
+.oss-crew[data-faces] .oss-crew-head > :not(.crew-names) { display: none; }
+.oss-crew[data-faces] .oss-crew-head { justify-content: center; padding: 0; }
+.oss-crew[data-faces] .oss-crew-row, .oss-crew[data-faces] .oss-folder-body.crew-tree > .crew-two-row > .oss-crew-row { justify-content: center; min-height: 50px; padding: 0; }
+.oss-crew[data-faces] .oss-folder-body.crew-tree { padding-left: 0; }
+.oss-crew[data-faces] .oss-crew-label { height: 1px; margin: 6px 12px; padding: 0; background: var(--border); }
+.oss-crew[data-faces] .oss-crew-label > * { display: none; }
+.oss-crew[data-faces] .oss-crew-scroll > :first-child:is(.oss-crew-label), .oss-crew[data-faces] .oss-crew-scroll > .crew-section:first-child > .oss-crew-label { display: none; }
+.oss-crew[data-faces] .crew-foot-hidden { justify-content: center; padding: 0; }
+.oss-crew[data-faces] .crew-foot-n { margin-left: 0; }
+.sb-panel:has(.oss-crew[data-faces]) .sb-resize { display: none; }
+.crew-face-mark { position: absolute; top: -2px; right: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-bg, var(--bg)); }
+.crew-face-mark[data-s="ask"] { background: var(--amber); }
+.crew-face-mark[data-s="stopped"] { background: var(--red); }
+.crew-face-mark[data-s="work"] { border: 2px solid var(--accent); background: var(--sidebar-bg, var(--bg)); }

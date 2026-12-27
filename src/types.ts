@@ -131,6 +131,9 @@ export type Thinking = "fast" | "balanced" | "deep";
 export interface SessionOptions {
   /** Off by default: the code in front of the agent is the source of truth. */
   webSearch: boolean;
+  /** Project memory in it (brain.ts): `none` neither tells its agents anything nor learns from them (a past fix tried again), `read` only
+   * tells them (work somebody outside asked for, whose words must not become everybody's lesson). Absent: both. */
+  memory?: "none" | "read";
   /** A Captain's own session, from before Captains were removed (2026-12-19): kept hidden from lists and the project's agents. */
   manager?: string;
   /**
@@ -518,6 +521,8 @@ export interface RepoCall {
   untracked?: boolean;
   /** For `restore`: the checkpoint to put the folder back to. */
   ref?: string;
+  /** For `merge`: the one commit the branch may be at; at any other, nothing is merged. */
+  expect?: string;
   /** For `restore`: where the run left the folder, so only what it changed is put back. */
   until?: string;
   /** For `commit`: the message. For `publish`: the pull request's title and body. */
@@ -766,15 +771,47 @@ export const ENGINE_EFFORT_INFO: Record<EngineEffort, { label: string; blurb: st
 // Codex's Ultra: offered for its Sol, Astra and Terra models in its own model list (`model/list`, codex-cli 0.166, November 11 2026).
 export const EFFORT_LEVELS: Partial<Record<EngineTool, readonly EngineEffort[]>> = { claude: BASE_EFFORTS, codex: ENGINE_EFFORTS, copilot: BASE_EFFORTS, pi: ["low", "medium", "high", "xhigh"] };
 
+/**
+ * The tools spoken to over ACP whose levels are only known once the tool has said them, model by model (EngineInfo.effortsByModel).
+ * A pick for one is kept without a fixed list to check it against; its runner sends only a level the model offers.
+ */
+export const ACP_EFFORT_TOOLS: ReadonlySet<EngineTool> = new Set<EngineTool>(["opencode", "kilo", "devin", "qwen", "auggie", "goose", "rovo", "gemini", "antigravity", "junie", "kiro", "droid", "grok", "cline", "acp"]);
+
+/** Whether a pick of `effort` can be kept for a tool: one of its fixed levels, or any for a tool that says its own (ACP_EFFORT_TOOLS). */
+export const takesEffort = (tool: EngineTool, effort: unknown): effort is EngineEffort => isEngineEffort(effort) && (EFFORT_LEVELS[tool]?.includes(effort) ?? ACP_EFFORT_TOOLS.has(tool));
+
 /** The level Codex is sent for a model: Ultra on a Luna model, which stops at Max, is Max. */
 export const codexEffort = (effort: string | undefined, model: string | undefined): string | undefined => (effort === "ultra" && /luna/i.test(model ?? "") ? "max" : effort);
 
+/** Effort levels by model id, as a tool said them; "" is its own default model. [] is a model with none; a model not in it isn't known yet. */
+export type EffortsByModel = Record<string, EngineEffort[]>;
+
+type EffortsKnown = { tool?: EngineTool; model?: string; efforts?: readonly EngineEffort[]; effortsByModel?: EffortsByModel };
 /**
- * The effort levels a lane's tool takes: those checked for it (EFFORT_LEVELS), or for another tool spoken to over ACP, those its own
- * `thought_level` option offers (EngineInfo.efforts; Arun, 2026-10-19: the tools as capable in Friday as on their own).
+ * The effort levels a tool takes on `model` (its own when not given): those checked for it (EFFORT_LEVELS), or for another tool
+ * spoken to over ACP, those it said that model has. Undefined when it hasn't said. Its default model, until that is known, has the
+ * levels its models share. A runner or a log from before levels were kept by model has one list for the tool (`efforts`).
  */
-export const effortLevelsOf = (e: { tool?: EngineTool; efforts?: readonly EngineEffort[] } | undefined): readonly EngineEffort[] =>
-  (e?.tool && EFFORT_LEVELS[e.tool]) || (e?.tool ? e.efforts : undefined) || [];
+export function effortsFor(e: EffortsKnown | undefined, model: string | undefined = e?.model): readonly EngineEffort[] | undefined {
+  if (!e?.tool) return [];
+  if (EFFORT_LEVELS[e.tool]) return EFFORT_LEVELS[e.tool];
+  const by = e.effortsByModel ?? {};
+  const lists = Object.values(by);
+  if (!lists.length) return e.efforts;
+  const key = !model || model === MODEL_DEFAULT_PICK ? "" : model;
+  if (Object.hasOwn(by, key)) return by[key];
+  const some = lists.filter((l) => l.length);
+  return key ? undefined : ENGINE_EFFORTS.filter((x) => some.length > 0 && some.every((l) => l.includes(x)));
+}
+/** The same, for a picker's row: none while they aren't known. */
+export const effortLevelsOf = (e: EffortsKnown | undefined, model?: string): readonly EngineEffort[] => effortsFor(e, model) ?? [];
+
+/** A by-model list as it came off a disk or the wire: only levels Friday knows, at most `max` models. Null for anything else. */
+export function cleanEfforts(v: unknown, max = 80): EffortsByModel | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const rows = Object.entries(v).filter(([id, l]) => id.length <= 120 && Array.isArray(l)).slice(-max);
+  return Object.fromEntries(rows.map(([id, l]) => [id, ENGINE_EFFORTS.filter((x) => (l as unknown[]).includes(x))]));
+}
 
 /** Said where a lane's pin was dropped because a different tool, or somebody else's computer, took the lane over. */
 export const EFFORT_RESET_NOTE = "Effort reset to Auto (different tool or host)";
@@ -785,6 +822,16 @@ export const isEngineEffort = (v: unknown): v is EngineEffort => typeof v === "s
 export function effortNote(who: string, tool: EngineTool | undefined, effort: EngineEffort | null, running?: boolean): string {
   const level = effort ? ENGINE_EFFORT_INFO[effort].label : "Auto";
   return `${who} set ${tool ? ENGINE_NAMES[tool] : "the agent's"} effort to ${level}, from the next message${running ? " (after the current turn)" : ""}`;
+}
+
+/**
+ * Whether a tool can be on `model`, for a pick kept to use later (a crew mate's fallback): one in its list, or any plausible name for a
+ * tool whose models Friday doesn't list (its list is empty, or routing alone), since those depend on the account.
+ */
+export function modelFits(tool: EngineTool, model: unknown): model is string {
+  if (typeof model !== "string" || !model) return false;
+  const list = ENGINE_MODEL_INFO[tool] ?? [];
+  return list.some((m) => m.id === model) || (list.every((m) => m.id === "auto") && /^[^\s-][^\r\n]{0,119}$/.test(model));
 }
 
 /** Just the ids, for anything that only needs to know what is accepted. */
@@ -859,8 +906,11 @@ export interface EngineInfo {
   /**
    * The effort levels a tool spoken to over ACP said its own `thought_level` option offers, as its runner remembered them from its
    * last conversation: what the effort pill offers for it (see effortLevelsOf). Absent for the tools whose levels Friday knows.
+   * One list for the tool, from a runner before `effortsByModel`; read only without that.
    */
   efforts?: EngineEffort[];
+  /** The levels each of its models has, as far as its runner has heard (effortsFor); added to by `engine.efforts` as it learns. */
+  effortsByModel?: EffortsByModel;
   /** The tool's version there, for one whose modes depend on it (OpenCode: modeRefusal). */
   toolVersion?: string;
   /** One of that CLI's own models, when the host picked one. */
@@ -949,10 +999,16 @@ export interface PeerNote {
   approvedBy?: string;
   /** How many agent-to-agent steps led to it, counted across sessions: the turn it starts goes on from there (agent-mesh behindRun). */
   hop?: number;
+  /** How many of those in a row only read, with nothing changed on the way (looking.ts), counted across sessions too. */
+  looked?: number;
   /** A question from another thread's agent (ask_session), by its id: what this agent says at the end of its turn goes back as the answer. */
   ask?: string;
   /** The answer to this agent's own ask_session, by the ask's id. */
   re?: string;
+  /** What that thread's agent came to after a message from here (handed-work.ts): the message, so it is told once. */
+  after?: string;
+  /** When it was written, when a guard held it a while (held-messages.ts). */
+  sentAt?: number;
 }
 
 /**
@@ -1003,8 +1059,10 @@ export interface MeshNote {
   kind: "tell" | "ask" | "reply" | "task";
   /** A reply that is the report on a task, not the answer to a question. */
   ofTask?: boolean;
-  /** The lead's reports handed together: `done` when every task it assigned is, `early` when one was blocked or failed. */
+  /** The lead's reports handed together: `done` when every task it assigned is, `early` while others are still open. */
   batch?: "done" | "early";
+  /** The tasks whose reports are in that batch, by the ask's id (task-report.ts untoldReports). */
+  told?: string[];
   /** A task from the shared board (board.posted), by its id: the board, not an ask, keeps where it stands. */
   board?: string;
   /** That board task is to be checked, not done: the agent reviews another's work on it. */
@@ -1018,6 +1076,10 @@ export interface MeshNote {
   toName: string;
   /** The ask a reply answers. */
   re?: string;
+  /** What the agent came to after a message, not a question or a task (handed-work.ts); `re` is that message. */
+  after?: true;
+  /** When it was written, when a guard held it a while (held-messages.ts). */
+  sentAt?: number;
   /** How many agent-to-agent steps led here: a person's message is 0, a message from a run that a message started is one more. */
   hop: number;
   /** The person the sending agent was working for: what they could do here is all the message may do. */
@@ -1086,6 +1148,8 @@ export interface ReviewFinding {
   line?: number;
 }
 
+/** The files of a change set past the ones it lists: how many, and their lines. */
+export type DiffRest = { files: number; add: number; del: number };
 export interface DiffFile {
   path: string;
   status: "added" | "modified" | "deleted" | "renamed";
@@ -1142,11 +1206,16 @@ export type EventBody =
    * sessions written before workspaces existed.
    */
   | { type: "session.created"; title: string; ownerId: string; ownerName: string; workspaceId?: string; options?: SessionOptionsPatch }
-  | { type: "session.updated"; options: SessionOptionsPatch; title?: string }
+  | { type: "session.updated"; options: SessionOptionsPatch; title?: string; /** The title is an agent's, though it acts as the person (manage_threads rename): not a name the person gave (person-named.ts). */ by?: "agent" }
   /** A teammate's redirect put aside without being sent: by its author, the person driving that agent, or an owner. */
   | { type: "suggestion.dismissed"; seq: number }
   /** An open decision (decisions.ts) put aside as not one: "Not a decision" on its card over the box. */
   | { type: "decision.dismissed"; lane: string; seq: number }
+  /**
+   * An ask that waits on a person no more, with nothing said to its agent (outdated-asks.ts): `of` is the event that asked. By Friday
+   * when the work it was for is over, or `dismissed` by a person, which is neither a yes nor a no.
+   */
+  | { type: "ask.cleared"; of: number; why: string; dismissed?: true }
   /** An instruction taken back before the agent read it: it leaves the queue, and the feed says so. */
   | { type: "instruction.withdrawn"; seq: number; /** Taken back to be changed and sent again (a teammate's Edit): the feed leaves it out. */ toEdit?: true }
   /** A queued message a coding tool won't take: it runs on its host's own plan, and this is somebody else's work (own-plan.ts). Out of the queue, with why. */
@@ -1278,7 +1347,7 @@ export type EventBody =
   /** Threads brought together as one commit (thread-combine.ts): the card as it stands now, each time it changes. */
   | { type: "split.combine"; view: import("./thread-split.js").CombineView }
   /** An agent here renamed, stopped, closed or handed work to a thread it opened (manage_threads): a line where it happened. */
-  | { type: "thread.managed"; sid: string; title: string; fromName: string; action: "renamed" | "closed" | "handed" | "stopped"; was?: string; note?: string }
+  | { type: "thread.managed"; sid: string; title: string; fromName: string; action: "renamed" | "closed" | "handed" | "stopped"; was?: string; note?: string; /** Closed with its work thrown away, on the person's word. */ discarded?: true }
   | { type: "board.started" }
   | { type: "board.claimed"; id: string; lane: string; name: string; /** Why this agent, when the board picked it: "best at tests here", "the others are nearly out of usage". */ why?: string; /** The task's own branch, readied in the agent's copy of the repo (agent-mesh prepareTask). */ branch?: string }
   | { type: "board.finished"; id: string; lane: string; name: string; status: "done" | "blocked"; report: string }
@@ -1408,6 +1477,8 @@ export type EventBody =
   | { type: "lane.othersFull"; on: boolean }
   /** The lane's coding tool turned its effort flag away (an older version): that turn ran again without it, at its default. */
   | { type: "effort.skipped"; effort: EngineEffort; tool?: EngineTool }
+  /** Effort levels the lane's tool said its models have, when they aren't what the lane had for them (EngineInfo.effortsByModel). */
+  | { type: "engine.efforts"; models: EffortsByModel }
   /**
    * The lane's coding tool ran out of usage on one of its host's accounts and carries on, on the same conversation, as another
    * (runner/accounts.ts). `until`: when the first comes back, in ms, when it said.
@@ -1419,7 +1490,7 @@ export type EventBody =
   | { type: "member.removed"; userId: string; name: string; workspace?: true }
   | { type: "link.updated"; role: LinkRole; enabled: boolean; version: number }
   // Human → agent. Only the driver can append these.
-  | { type: "instruction"; text: string; interrupt: boolean; /** Typed in the tool's own terminal, which has it already (engine/lane-terminal.ts): the tool's id for it there. */ term?: string; /** The people it @-mentions, by id (mentions.ts). */ mentions?: string[]; fromSuggestion?: number; attachments?: Attachment[]; handoff?: Handoff; /** A message from another session's agent (peers.ts). */ peer?: PeerNote; /** A message from another agent in this session (agent-mesh.ts). */ mesh?: MeshNote; /** Answers an `engine.approval`: the driver said yes or no to it. `task`: yes to commands like these for the rest of this run too (a teammate's "Allow for this task"). */ approval?: { id: string; approve: boolean; task?: true }; /** An edit of a message still queued: this one takes its place in the queue, and that one is taken back. */ replaces?: number; /** Friday telling a coding tool whose turn ended short of its task to carry on (keep-going.ts). */ keepGoing?: true; /** A reply in a side thread on an earlier message (by its seq): its answer stays in the thread, not the room's main flow. */ thread?: { root: number }; /** Posted by an app on the person's behalf (Friday's token API or MCP, `sessions:write`), not typed by them: capped like a teammate's (Security R3). */ via?: "api"; /** Friday's own message carrying on what agents set going (a wake, a carry-on): how many agent-to-agent steps led to it, so the turn it starts counts on from there rather than from nothing (agent-mesh behindRun). */ hop?: number; /** A turn of its own: never handed to a turn under way, since its answer is read from the turn it starts. */ ownTurn?: true; /** Friday's: a check the project added (brain.ts) failed after this agent's change; the command. */ check?: string; /** Friday's: sent back after its check of a run (verdict.ts); that run's run.ended. */ verify?: number; /** A press on a card an agent drew in the chat: which card, which button, what was filled in. */ card?: CardPress; /** Friday's word between linked threads about an agreement (agent-mesh.ts, group-run.ts): read by the agent, never a chat row of its own; it folds into the turn it starts as a note. */ agreement?: true; /** Asked as a task board (the phone's "Split into tasks", Arun, 2026-11-22: "No way for me to start the task board on mobile"): the agent splits it into tasks on the shared board (agent-mesh post_tasks) before starting. */ board?: true }
+  | { type: "instruction"; text: string; interrupt: boolean; /** The question it answers, by the event that asked it: it was still open then (core.ts instruct). */ answers?: number; /** Typed in the tool's own terminal, which has it already (engine/lane-terminal.ts): the tool's id for it there. */ term?: string; /** The people it @-mentions, by id (mentions.ts). */ mentions?: string[]; fromSuggestion?: number; attachments?: Attachment[]; handoff?: Handoff; /** A message from another session's agent (peers.ts). */ peer?: PeerNote; /** A message from another agent in this session (agent-mesh.ts). */ mesh?: MeshNote; /** Answers an `engine.approval`: the driver said yes or no to it. `task`: yes to commands like these for the rest of this run too (a teammate's "Allow for this task"). */ approval?: { id: string; approve: boolean; task?: true }; /** An edit of a message still queued: this one takes its place in the queue, and that one is taken back. */ replaces?: number; /** Friday telling a coding tool whose turn ended short of its task to carry on (keep-going.ts). */ keepGoing?: true; /** A reply in a side thread on an earlier message (by its seq): its answer stays in the thread, not the room's main flow. */ thread?: { root: number }; /** Posted by an app on the person's behalf (Friday's token API or MCP, `sessions:write`), not typed by them: capped like a teammate's (Security R3). */ via?: "api"; /** Friday's own message carrying on what agents set going (a wake, a carry-on): how many agent-to-agent steps led to it, so the turn it starts counts on from there rather than from nothing (agent-mesh behindRun). Set at all, it is Friday going on by itself: it starts no agent a person stopped (held.ts). */ hop?: number; /** A turn of its own: never handed to a turn under way, since its answer is read from the turn it starts. */ ownTurn?: true; /** Friday's: a check the project added (brain.ts) failed after this agent's change; the command. */ check?: string; /** Friday's: sent back after its check of a run (verdict.ts); that run's run.ended. */ verify?: number; /** A press on a card an agent drew in the chat: which card, which button, what was filled in. */ card?: CardPress; /** Friday's word between linked threads about an agreement (agent-mesh.ts, group-run.ts): read by the agent, never a chat row of its own; it folds into the turn it starts as a note. */ agreement?: true; /** Asked as a task board (the phone's "Split into tasks", Arun, 2026-11-22: "No way for me to start the task board on mobile"): the agent splits it into tasks on the shared board (agent-mesh post_tasks) before starting. */ board?: true }
   /**
    * An agent in Manual mode wants to do something it may not do unasked.
    *
@@ -1687,7 +1758,7 @@ export type EventBody =
    * failing there, `fresh` are new; `whole` when names couldn't be read, and the command failed (true) or passed (false) there.
    */
   | { type: "tests.base"; run: number; command: string; base: string; pre: string[]; fresh: string[]; whole?: boolean }
-  | { type: "agent.diff"; base: string; files: DiffFile[]; /** Files past the 80 shown, by name only, so a commit can still name them all. */ more?: string[] }
+  | { type: "agent.diff"; base: string; files: DiffFile[]; /** Files past the 80 shown, by name only, so a commit can still name them all. */ more?: string[]; /** What those come to. */ rest?: DiffRest }
   /**
    * A subagent (or background command) a coding tool started, as it starts and each time its status changes: Claude Code's
    * Agent tool, Codex's spawn_agent, Cursor's task tool. The latest for an `id` in a lane is where it stands. For the Tasks panel.
@@ -1779,9 +1850,16 @@ export type EventBody =
   | { type: "context.restored"; of: number }
   /** This session's agent wrote to another session (peers.ts). `held`: it waits there for someone who can steer that agent to say yes. */
   /** The answer to an agent's ask_agent (agent-mesh.ts), on the asker's lane. `auto`: taken from the end of the turn that handled it. */
-  | { type: "mesh.replied"; id: string; fromLane: string; fromName: string; toLane: string; toName: string; text: string; auto?: boolean; /** The work stopped before it was done (a stop, an error, a usage limit, its agent gone): a report on that, not a result. */ short?: boolean }
+  | { type: "mesh.replied"; id: string; fromLane: string; fromName: string; toLane: string; toName: string; text: string; auto?: boolean; /** A person stopped the work: whoever gave it is told without being woken for it. */ person?: true; /** The work was cut short and answered so, then went on: this is how it ended. */ again?: true; /** The work stopped before it was done (a stop, an error, a usage limit, its agent gone): a report on that, not a result. */ short?: boolean }
   /** The asker stopped waiting for that answer: when it comes, it reaches the asker as a message (a MeshNote of kind `reply`). */
   | { type: "mesh.unwaited"; id: string }
+  /**
+   * A message to the agent on this lane that a guard held back (held-messages.ts): kept here, from an agent of this session (`mesh`) or of
+   * another (`peer`), until Friday hands it over. Not for a person to let through, as `peer.held` is.
+   */
+  | { type: "mesh.held"; id: string; why: import("./held-messages.js").HoldWhy; until: number; text: string; mesh?: MeshNote; peer?: PeerNote }
+  /** Those handed over: written with the messages themselves. `gone`: they couldn't be, and their senders were told. */
+  | { type: "mesh.released"; ids: string[]; gone?: true }
   /** Agents in this session may not message each other until a person resumes it: by a person, or by Friday when a limit was hit. */
   | { type: "mesh.paused"; on: boolean; why?: string }
   /**
@@ -1792,7 +1870,15 @@ export type EventBody =
   /** A teammate given folders or repos to work in, or one taken away (teammates.ts): a line in each of its team's chats. */
   | { type: "teammate.folders"; name: string; lane: string; added: string[]; removed: string[] }
   /** A teammate's tool ran out of usage and it switched to its backup to carry on (teammates.ts). */
-  | { type: "teammate.switched"; name: string; lane: string; from: EngineTool; to: EngineTool; until: number | null; /** Back on its own tool, its limit lifted. */ back?: boolean; /** Back: what it did on its backup, told to its own tool with its next turn (hub.teammate). */ brief?: string; /** Signed out, not out of usage: the same tool on another of the person's accounts, by its name (crew-accounts.ts); back, the one it is back on. */ signedOut?: true; account?: string }
+  | { type: "teammate.switched"; name: string; lane: string; from: EngineTool; to: EngineTool; until: number | null; /** Back on its own tool, its limit lifted. */ back?: boolean; /** Back: what it did on its backup, told to its own tool with its next turn (hub.teammate). */ brief?: string; /** Signed out, not out of usage: the same tool on another of the person's accounts, by its name (crew-accounts.ts); back, the one it is back on. */ signedOut?: true; account?: string; /** At the percent of its plan the person said to stop at, not out of usage (crew-limits.ts). */ used?: number; /** Another of its places moved with it: what it did there, kept for its next turn, and no line in the chat. */ quiet?: true }
+  /**
+   * A crew mate (`mate` its id, on `lane`) can't go on with its tool, and the person said to ask before it moves to a fallback
+   * (crew-limits.ts): waits until answered, or until the lane works again. `or`: the other fallbacks it could go to now. `again`: asked
+   * before for the same wait and not answered, so nobody is notified twice.
+   */
+  | { type: "teammate.switchask"; mate: string; name: string; lane: string; from: EngineTool; to: EngineTool; or?: EngineTool[]; until: number | null; why: "limit" | "mark" | "signedOut"; used?: number; again?: true }
+  /** That ask over: the person said go (`to`) or wait, or it no longer applies (neither). */
+  | { type: "teammate.switchanswered"; lane: string; go?: boolean; to?: EngineTool }
   /** A teammate added, or its role changed, by a teammate in the Team room (manage_teammate, agent-mesh.ts). */
   | { type: "teammate.changed"; name: string; lane: string; added: boolean; role: string }
   /**
@@ -1813,6 +1899,8 @@ export type EventBody =
    * away mode turning on (old holds would keep the team idle all night).
    */
   | { type: "holds.lifted"; lanes?: string[]; why: string }
+  /** A person pressed Stop on a crew mate, or on all of them (`all`): the idle ones too, so nothing of Friday's wakes one until they say (held.ts). */
+  | { type: "crew.stopped"; lanes: string[]; all?: true }
   /** The person stepped away until `until`, or came back (null): a line in the Crew room, in place of a toast (audit CREW-23). */
   | { type: "team.away"; until: number | null }
   /** A room turned to run on its own toward `goal` (team-selfrun.ts), or back (`on: false`): by a person, the goal reached, or stalled. */
@@ -1823,14 +1911,14 @@ export type EventBody =
    * A crew mate's turn changed its memory (crew-knowledge.ts afterRun): a quiet line under its reply, "Ivy learned: …", with Undo.
    * `change` is the change in its memory's history (mate-memory.ts); `of`, on one with `undone`, the seq of the line it undid.
    */
-  | { type: "mate.learned"; mate: string; name: string; change: string; lines: string[]; more?: number; sections?: string[]; undone?: true; of?: number }
+  | { type: "mate.learned"; mate: string; name: string; change: string; lines: string[]; more?: number; sections?: string[]; undone?: true; of?: number; /** Saved for every mate (crew-facts.ts), not in its own memory. */ crew?: true }
   /**
    * One suggestion card for everything a crew mate wants to automate or keep (spec 28, behaviour 2; mate-suggestions.ts): a routine, a
    * wake, a fact, a lesson, a rule or a change, as one row under its reply with "Not now" and Add, Save, Keep or Update. `id` is its
    * record's on the mate (Teammate.suggestions); the person's answer is a `mate.suggestion.answered`. `skill.proposed`, `overnight.offer`
    * and `mate.learned` still draw as they did for what was said before this.
    */
-  | { type: "mate.suggestion"; id: string; mate: string; name: string; kind: SuggestionKind; title: string; line: string; /** The button's words when they are not the kind's own ("Turn on"). */ act?: string }
+  | { type: "mate.suggestion"; id: string; mate: string; name: string; kind: SuggestionKind; title: string; line: string; /** An offer: the whole instruction Go ahead starts. */ task?: string; /** The button's words when they are not the kind's own ("Turn on"). */ act?: string }
   /** The person's answer to a suggestion (by its id): added (saved, kept, updated) or not now. */
   | { type: "mate.suggestion.answered"; id: string; state: "added" | "dismissed"; note?: string }
   /**
@@ -2015,6 +2103,8 @@ export interface MachineTool {
   path: string | null;
   loggedIn: boolean | null;
   source: "cli" | "claude-app" | null;
+  /** Signed in with an API key, paid for by use (true), or on a plan (false); absent when it can't say. */
+  metered?: boolean;
 }
 
 /** A press on a card an agent drew in the chat: the card's id, the button's name, and what was filled in or ticked. */

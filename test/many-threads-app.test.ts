@@ -163,8 +163,10 @@ test("Start answers at once, and the queue goes on, while the threads' copies ar
   assert.equal(opened.length, 3);
   await until("all three asked for", async () => asked.length === 3);
   // One is up and done while the others are still starting: what waited on it starts, and none is opened twice.
-  await s.attach(opened[0]!.sid);
-  await finish(s.app, opened[0]!.sid);
+  // They are opened side by side, so whichever came first in the log isn't always the one waited on.
+  const one = opened.find((x) => x.title === "Part 1")!;
+  await s.attach(one.sid);
+  await finish(s.app, one.sid);
   await until("the one after it", async () => (await s.bodies("thread.started")).some((x) => x.title === "After one"));
   assert.equal((await s.bodies("thread.started")).length, 4);
   assert.deepEqual((await s.bodies("group.watch")).filter((x) => x.kind === "cut"), []);

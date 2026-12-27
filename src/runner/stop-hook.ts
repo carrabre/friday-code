@@ -115,15 +115,20 @@ const TAKES: Record<string, VersionAt & { from: string }> = {
  * version known to have what it needs. An older Claude Code can refuse a whole settings file for a hook it doesn't know, the write
  * guard with it.
  */
-export async function stopHookWanted(o: { tool?: string; sandbox?: unknown }, bin: string | undefined): Promise<boolean> {
+export async function stopHookWanted(o: { tool?: string; sandbox?: unknown; cwd?: string }, bin: string | undefined): Promise<boolean> {
+  return !process.env.FRIDAY_NO_STOP_HOOK && takesHooks(o, bin);
+}
+/** The same for the hooks of this kind whatever they are for (screen-hook.ts). */
+export async function takesHooks(o: { tool?: string; sandbox?: unknown; cwd?: string }, bin: string | undefined): Promise<boolean> {
   const takes = TAKES[o.tool ?? ""];
-  if (!takes || o.sandbox || !bin || process.env.FRIDAY_NO_STOP_HOOK) return false;
-  const v = await toolVersion(bin, takes);
+  if (!takes || o.sandbox || !bin) return false;
+  const v = await toolVersion(bin, takes, o.cwd);
   return !!v && !older(v, takes.from);
 }
 
-/** One settings value from the hooks of each (the write guard's, the Stop hook's); null with none. */
+/** One settings value from the hooks of each (the write guard's, the Stop hook's, the screen's), those of one event side by side; null with none. */
 export function joinHooks(...all: (string | Record<string, unknown> | null)[]): string | null {
-  const hooks = Object.assign({}, ...all.map((h) => (typeof h === "string" ? (JSON.parse(h) as { hooks: object }).hooks : (h ?? {})))) as Record<string, unknown>;
+  const hooks: Record<string, unknown[]> = {};
+  for (const h of all) for (const [event, groups] of Object.entries(typeof h === "string" ? (JSON.parse(h) as { hooks: Record<string, unknown[]> }).hooks : (h ?? {}))) hooks[event] = [...(hooks[event] ?? []), ...(groups as unknown[])];
   return Object.keys(hooks).length ? JSON.stringify({ hooks }) : null;
 }

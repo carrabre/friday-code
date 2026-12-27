@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -7,8 +7,10 @@ import { PassThrough, Writable } from "node:stream";
 import { heardCodexVersion, type AcpKept } from "./adapters.js";
 import { hearOpenCode } from "./opencode-mode.js";
 import { HOOK_LIST_MS, vouchFor } from "./codex-hook.js";
+import { apartSpawn } from "./apart.js";
 import { mcpForAgent, type AcpMcpServer } from "./mcp-servers.js";
 import { own as listOwned } from "./owned.js";
+import { screenLockedNow } from "./screen-setting.js";
 
 /**
  * Starting a coding CLI.
@@ -27,6 +29,8 @@ export type CliProcess = Pick<ChildProcess, "pid" | "stdin" | "stdout" | "stderr
 export interface CliSpawnOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  /** What it read as it started, beside its arguments and account: a kept one is used again only while this is the same (ClaudeSettings.tag). */
+  read?: string;
 }
 
 const drained = (s: PassThrough) =>
@@ -76,7 +80,9 @@ export const stillRunning = (child: Pick<CliProcess, "exitCode" | "signalCode">)
 export function spawnCli(command: string, args: string[], opts: CliSpawnOptions = {}): CliProcess {
   try {
     // Its own process group on macOS and Linux, so ending it ends what it started too (below).
-    const child = spawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    // Without a way to the screen, where that is on (apart.ts): the same tool, folder, pipes and process group.
+    const how = apartSpawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    const child = spawn(how.command, how.args, how.opts) as ChildProcessWithoutNullStreams;
     // A CLI that couldn't be started (moved by an update, deleted, no processes left) gets "error" and "close" from Node but
     // never "exit", and with nobody listening for the error the runner went down with it: Prespawn, askContext and the turns
     // waiting on "exit" waited for good. It ends with an exit here, as NotStarted's does. Whoever listens still hears the error.
@@ -242,11 +248,14 @@ export function modelSwap(was: string, now: string): string | undefined {
   return x.model !== y.model && JSON.stringify(x.rest) === JSON.stringify(y.rest) ? y.model : undefined;
 }
 
+/** Whether the screen is locked is part of how a tool was started: turned on or off, its next turn starts it anew (apart.ts). */
+const lock = (): string[] => (screenLockedNow() ? ["locked"] : []);
+
 export function keyOf(command: string, args: string[], cwd = ""): string {
   const i = args.lastIndexOf("--resume");
   const rest = i >= 0 ? [...args.slice(0, i), ...args.slice(i + 2)] : args;
   // Carrying on from a copy of the conversation (--fork-session) is about the conversation too, not how the process starts.
-  return JSON.stringify([command, cwd, ...rest.filter((a) => a !== "--fork-session")]);
+  return JSON.stringify([command, cwd, ...rest.filter((a) => a !== "--fork-session"), ...lock()]);
 }
 
 /**
@@ -400,6 +409,17 @@ class ClaudeTurn extends KeptTurn {
   }
 }
 
+/** How long a Claude Code that has started may take to know of a claude.ai connector (WarmClaude.tell). */
+const KNOWN_MS = 20_000;
+
+/** How one of the kept Claude Code's servers stands, in its own words ("connected", "needs-auth", "failed"), and its tools' names. */
+export interface ServerState {
+  name: string;
+  status: string;
+  error?: string;
+  tools: string[];
+}
+
 /**
  * Claude Code, kept running from one turn to the next.
  *
@@ -441,6 +461,11 @@ export class WarmClaude {
   private byFlag = false;
   /** Its `/` commands, as the kept process gave them when it started (see `commands`). */
   private known: Promise<ClaudeCommand[] | null> | null = null;
+  /** The person's servers it is to go without for now (`without`), and those the process running now was told to. */
+  private denied: string[] = [];
+  private told: string[] = [];
+  /** The servers it is given after it starts (serversAside), to give again when one of them is allowed. */
+  private mounts: Record<string, unknown> = {};
   /** Control requests sent to the kept process, waiting for their answer, by request id. */
   private readonly asks = new Map<string, (response: Record<string, any> | null) => void>();
 
@@ -490,6 +515,71 @@ export class WarmClaude {
    */
   commands(): Promise<ClaudeCommand[] | null> {
     return this.known ?? Promise.resolve(null);
+  }
+
+  /**
+   * The servers it goes without, by Claude Code's names for them (light-start.ts). Told to it once it runs, not in the
+   * settings it starts with: one refused there can't be had until the next start, where these can be let in at any moment.
+   */
+  without(servers: string[]): void {
+    this.denied = servers;
+  }
+
+  /** Lets some of them in now, a turn running or not, and says how each one stands. Null when no process is kept: they are there when one starts. */
+  async allow(servers: string[]): Promise<ServerState[] | null> {
+    const again = servers.filter((n) => !this.denied.includes(n));
+    this.denied = this.denied.filter((n) => !servers.includes(n));
+    const proc = this.proc;
+    if (!proc) return null;
+    // One let in before and asked for once more didn't connect then, or has dropped since: tried again.
+    await Promise.all([this.tell(proc), ...again.map((serverName) => this.ask(proc, { subtype: "mcp_reconnect", serverName }))]);
+    const all: any[] = (await this.ask(proc, { subtype: "mcp_status" }))?.mcpServers ?? [];
+    // Started again meanwhile: the new one has them from its start.
+    if (this.proc !== proc) return null;
+    return servers.map((name) => {
+      const s = all.find((x) => x?.name === name);
+      return { name, status: String(s?.status ?? "unknown"), ...(s?.error ? { error: String(s.error) } : {}), tools: Array.isArray(s?.tools) ? s.tools.map((x: any) => String(x?.name)) : [] };
+    });
+  }
+
+  /**
+   * Tells the running process which servers it goes without now. One Friday hands it is not handed over; any other is switched off,
+   * for this process alone. Refused by a setting instead, it was called "blocked by the organization's managed policy, retrying will
+   * not help" to the agent. A claude.ai connector is known to it only a second or two after it starts, so it is told again until then.
+   */
+  private async tell(proc: CliProcess): Promise<void> {
+    const [was, now] = [this.told, this.denied];
+    this.told = now;
+    const own = (n: string) => !(n in this.mounts);
+    const back = was.filter((n) => !now.includes(n));
+    const off = async (serverName: string) => {
+      for (const t0 = Date.now(); this.proc === proc && this.denied.includes(serverName); ) {
+        if (await this.ask(proc, { subtype: "mcp_toggle", serverName, enabled: false })) {
+          // Let in while this was on its way.
+          if (this.proc === proc && !this.denied.includes(serverName)) void this.ask(proc, { subtype: "mcp_toggle", serverName, enabled: true });
+          return;
+        }
+        if (Date.now() - t0 > KNOWN_MS) return;
+        await new Promise((r) => setTimeout(r, Date.now() - t0 < 5_000 ? 250 : 1_000).unref?.());
+      }
+    };
+    for (const n of now) if (!was.includes(n) && own(n)) void off(n);
+    await Promise.all([
+      ...(back.some((n) => !own(n)) ? [this.ask(proc, { subtype: "mcp_set_servers", servers: this.handed() })] : []),
+      ...back.filter(own).map((serverName) => this.ask(proc, { subtype: "mcp_toggle", serverName, enabled: true })),
+    ]);
+  }
+  private handed = () => Object.fromEntries(Object.entries(this.mounts).filter(([n]) => !this.denied.includes(n)));
+
+  /** A control request to the running process, and what it answered; null when it refused, or said nothing in time. */
+  private ask(proc: CliProcess, request: Record<string, unknown>, ms = 10_000): Promise<Record<string, any> | null> {
+    return new Promise((resolve) => {
+      const id = `friday-ask-${randomUUID().slice(0, 8)}`;
+      const timer = setTimeout(() => (this.asks.delete(id), resolve(null)), ms);
+      timer.unref?.();
+      this.asks.set(id, (r) => (clearTimeout(timer), resolve(r)));
+      proc.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: id, request })}\n`);
+    });
   }
 
   /**
@@ -614,13 +704,14 @@ export class WarmClaude {
   /** The kept process, started again if a turn has to start differently or it has gone. */
   private ensure(command: string, args: string[], opts: CliSpawnOptions): CliProcess {
     // Which account it runs as is how it starts too (accounts.ts): a kept process signed in as one isn't used for another.
-    const key = `${keyOf(command, args, opts.cwd)}|${opts.env?.CLAUDE_CONFIG_DIR ?? ""}`;
-    if (this.proc && this.key === key) return this.proc;
+    const key = `${keyOf(command, args, opts.cwd)}|${opts.env?.CLAUDE_CONFIG_DIR ?? ""}${opts.read ? ` ${opts.read}` : ""}`;
+    if (this.proc && this.key === key) return void this.tell(this.proc), this.proc;
     // Only its model differs (Auto picked another for this turn): told to switch, as the Agent SDK's setModel does, rather than
     // started again. Starting again cost every such turn Claude Code's whole start, its sign-in and MCP servers included (Arun,
     // 2026-11-29: "there should basically be no delay"). One that refuses is started afresh on the turn after.
+    // Not back to none picked with a settings file: told that, it goes to its own default, not the file's ANTHROPIC_MODEL (2.1.356).
     const model = this.proc && this.spoke ? modelSwap(this.key, key) : undefined;
-    if (model !== undefined && this.proc) {
+    if (model !== undefined && this.proc && (model || !opts.read)) {
       const proc = this.proc;
       const rid = `friday-model-${randomUUID().slice(0, 8)}`;
       const timer = setTimeout(() => this.asks.delete(rid), 30_000);
@@ -631,6 +722,7 @@ export class WarmClaude {
       });
       proc.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: rid, request: { subtype: "set_model", ...(model ? { model } : {}) } })}\n`);
       this.key = key;
+      void this.tell(proc);
       return proc;
     }
     this.drop();
@@ -641,6 +733,8 @@ export class WarmClaude {
     this.key = key;
     this.given = null;
     this.spoke = false;
+    this.told = [];
+    this.mounts = aside?.servers ?? {};
     proc.stdin!.on("error", () => {});
     // What it answers to with `/`, asked before anything else as the Agent SDK does. Kept from the last process meanwhile.
     const rid = `friday-init-${randomUUID().slice(0, 8)}`;
@@ -657,6 +751,7 @@ export class WarmClaude {
     this.known = known.then((list) => list ?? (before ? before : null));
     proc.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: rid, request: { subtype: "initialize" } })}
 `);
+    void this.tell(proc);
     if (aside) {
       const id = `friday-mcp-${randomUUID().slice(0, 8)}`;
       this.given = new Promise<boolean>((resolve) => {
@@ -674,7 +769,7 @@ export class WarmClaude {
         if (ok) this.given = null;
         else if (!this.turn) this.drop(), this.prepare(command, args, opts);
       });
-      proc.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers: aside.servers } })}\n`);
+      proc.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: id, request: { subtype: "mcp_set_servers", servers: this.handed() } })}\n`);
     }
     const background = new Set<string>();
     let settle: ReturnType<typeof setTimeout> | undefined;
@@ -897,6 +992,8 @@ export interface AcpHow {
   dialect?: "acp" | "codex";
   /** Codex's Stop hook as it was given on the command line: vouched for as the conversation opens (codex-hook.ts). */
   codexHook?: string;
+  /** The same for its hook before a command (screen-hook.ts). */
+  codexScreen?: string;
   /** The project's MCP servers, passed as the conversation opens (see mcp-servers.ts): a change starts it afresh. */
   mcpServers?: AcpMcpServer[];
 }
@@ -1109,7 +1206,7 @@ export class WarmAcp {
         proc.stdin!.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
         const kept: AcpKept = { caps: {} };
         const cwd = how.opts.cwd ?? process.cwd();
-        if (how.codexHook) kept.vouched = vouchFor((await call("friday-hooks", `${JSON.stringify({ id: "friday-hooks", method: "hooks/list", params: { cwds: [cwd] } })}\n`, HOOK_LIST_MS))?.result, how.codexHook);
+        if (how.codexHook || how.codexScreen) kept.vouched = vouchFor((await call("friday-hooks", `${JSON.stringify({ id: "friday-hooks", method: "hooks/list", params: { cwds: [cwd] } })}\n`, HOOK_LIST_MS))?.result, how.codexHook, how.codexScreen);
         // A new conversation is the turn's to start, with Friday's note as its developer instructions (adapters.ts openThread),
         // which isn't known here: started here, without it, the note led the first message and named the conversation.
         if (!how.resumeId) return kept;
@@ -1159,7 +1256,7 @@ export class WarmAcp {
 }
 
 /** How a kept ACP tool was started, less the conversation: one started any other way (another mode, model or folder) isn't used. */
-export const keyOfAcp = (how: AcpHow) => JSON.stringify([how.command, how.args, how.opts.cwd ?? "", how.opts.env ?? {}, how.dialect ?? "acp", how.mcpServers ?? []]);
+export const keyOfAcp = (how: AcpHow) => JSON.stringify([how.command, how.args, how.opts.cwd ?? "", how.opts.env ?? {}, how.dialect ?? "acp", how.mcpServers ?? [], ...lock()]);
 
 // ── the next turn's process, for a CLI that runs one a turn ─────────
 
@@ -1181,7 +1278,7 @@ export class Prespawn {
     child.stdin!.on("error", () => {});
     const idle = setTimeout(() => this.kept?.child === child && this.drop(), IDLE_MS);
     idle.unref?.();
-    const kept = { key: JSON.stringify([command, args, opts.cwd ?? "", opts.env ?? {}]), child, idle };
+    const kept = { key: JSON.stringify([command, args, opts.cwd ?? "", opts.env ?? {}, ...lock()]), child, idle };
     this.kept = kept;
     // Gone by itself (it timed out on its stdin, or couldn't start): the next turn starts its own.
     child.once("exit", () => this.kept === kept && (clearTimeout(idle), (this.kept = null)));
@@ -1193,7 +1290,7 @@ export class Prespawn {
     if (!k) return null;
     this.kept = null;
     clearTimeout(k.idle);
-    if (k.key === JSON.stringify([command, args, opts.cwd ?? "", opts.env ?? {}]) && k.child.exitCode === null && k.child.signalCode === null) return k.child;
+    if (k.key === JSON.stringify([command, args, opts.cwd ?? "", opts.env ?? {}, ...lock()]) && k.child.exitCode === null && k.child.signalCode === null) return k.child;
     // Not its stdin first: ended, it would read an empty prompt and start a turn before the kill lands.
     endHard(k.child);
     return null;

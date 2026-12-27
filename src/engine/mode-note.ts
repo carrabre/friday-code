@@ -48,7 +48,7 @@ const NAME: Record<EngineMode, string> = { plan: "Plan", edits: "Manual", full: 
  * changed, after every compaction and on every reconnect, about 700 characters each time.
  */
 export const MODE_RULES =
-  "Friday says your mode in a line ([Friday] Mode: …) when a lane starts and whenever it changes. Full access: change files, run commands and use the web without asking anyone; nothing needs switching or granting, so never ask the person to switch modes or to give you permission, and if something is still refused, that is Friday's go-ahead list or the tool's own sandbox, not your mode: say what was refused and carry on another way. Manual: you may change files; each command is put to a person first and runs on their yes, so ask for one at a time. Plan: read and look around only, then say what you would change. Only the person switches modes: if a step needs another, say which step and why.";
+  "Friday says your mode in a line ([Friday] Mode: …) when a lane starts and whenever it changes. Full access: change files, run commands and use the web without asking anyone; if something is still refused, that is Friday's go-ahead list or the tool's own sandbox, not your mode: say what was refused and carry on another way. Manual: you may change files; each command is put to a person first and runs on their yes, so ask for one at a time. Plan: read and look around only, then say what you would change. Only the person switches modes: in Full access never ask the person to switch modes or to give you permission; in another, if a step needs more, say which step and why.";
 
 /**
  * The line that leads a turn's prompt about its mode, only when it differs from the last one said (hub.ts modeSaid). `own`: the

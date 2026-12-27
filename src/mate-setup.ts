@@ -6,14 +6,19 @@
  * Shared by the server and the page: no Node here.
  */
 
+import { MAILBOX } from "./mate-apps.js";
+
 /** Directory entries (client/mcp-catalog.ts ids) a job's words point to, with the words that do. */
 const APP_WORDS: { id: string; words: RegExp }[] = [
-  { id: "gmail", words: /\b(e-?mails?|inbox|gmail|mail(box)?)\b/i },
-  { id: "google-calendar", words: /\b(calendars?|meetings?|schedule (a|my|the) (call|meeting)|invites?|agenda)\b/i },
+  { id: "email", words: /\b(e-?mails?|inbox|gmail|mail(box)?)\b/i },
+  { id: "calendar", words: /\b(calendars?|meetings?|schedule (a|my|the) (call|meeting)|invites?|agenda)\b/i },
   { id: "github", words: /\b(github|pull requests?|prs?|ci|issues?|repos?|repository|commits?|code ?review)\b/i },
   { id: "slack", words: /\b(slack|channels?)\b/i },
   { id: "linear", words: /\b(linear|tickets?)\b/i },
 ];
+
+/** The same app by an earlier or a provider's own connection. */
+const isApp = (id: string, catalog: string | undefined) => catalog === id || (!!catalog && MAILBOX[catalog.replace(/-/g, "")] === id);
 
 /** Work on code: it wants a project to work in, not a folder of its own. */
 const CODE_WORDS = /\b(code|coding|codebase|bugs?|tests?|ci|pull requests?|prs?|repos?|repository|deploys?|refactor|commits?|lint|typecheck|migrations?)\b/i;
@@ -38,17 +43,27 @@ export function needsOf(job: string): JobNeeds {
 }
 
 /** A connection as the page lists it: enough to match one to a directory entry. */
-export type Conn = { id: string; catalog?: string; enabled?: boolean };
+export type Conn = { id: string; catalog?: string; enabled?: boolean; account?: string };
 
 /** The apps to give a new mate for its job: each one it needs that's connected and on here, at Read. */
 export function appsForJob(job: string, connected: readonly Conn[], at = Date.now()): Record<string, { level: "read"; at: number }> {
   const out: Record<string, { level: "read"; at: number }> = {};
   for (const id of needsOf(job).apps) {
-    const c = connected.find((x) => x.catalog === id && x.enabled !== false);
+    const all = connected.filter((x) => isApp(id, x.catalog) && x.enabled !== false);
+    // Two mailboxes: whose isn't said, so neither is read until the person picks.
+    const c = all.length > 1 && all.some((x) => x.account) ? undefined : all[0];
     if (c) out[c.id] = { level: "read", at };
   }
+  // One the job calls by its name, whatever it is ("post the numbers from Airtable to Notion").
+  // Two accounts of one app: which is meant isn't said, so neither is given and the mate asks.
+  const on = connected.filter((x) => x.catalog && x.enabled !== false);
+  for (const c of on) if (!needsOf(job).apps.includes(c.catalog!) && named(job, c.catalog!) && on.filter((x) => x.catalog === c.catalog).length === 1) out[c.id] = { level: "read", at };
   return out;
 }
+
+/** Apps whose names are everyday words: "every Monday" isn't monday.com, and "a box" isn't Box. */
+const EVERYDAY = new Set(["monday", "box", "close", "square", "make", "hex", "jam", "craft", "port", "ramp", "mercury", "magic-hour", "fellow", "otter", "exa", "replicate", "neon"]);
+const named = (job: string, catalog: string) => !EVERYDAY.has(catalog) && new RegExp(`\\b${catalog.replace(/[^a-z0-9]+/gi, "[\\s._-]?")}\\b`, "i").test(job);
 
 /** One thing a mate still lacks for its job, for its chat's readiness line. */
 export type Missing = { kind: "app"; catalog: string; connection?: string } | { kind: "repo" } | { kind: "schedule" };
@@ -63,7 +78,7 @@ export function missingFor(job: string, m: { apps?: Record<string, unknown>; pro
   const out: Missing[] = [];
   if (m.apps)
     for (const id of n.apps) {
-      const on = connected.filter((x) => x.catalog === id && x.enabled !== false);
+      const on = connected.filter((x) => isApp(id, x.catalog) && x.enabled !== false);
       if (on.some((x) => m.apps![x.id])) continue;
       out.push(on[0] ? { kind: "app", catalog: id, connection: on[0].id } : { kind: "app", catalog: id });
     }
@@ -77,5 +92,8 @@ export function entryFor<T extends { id: string; name: string }>(catalog: readon
   const k = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
   const want = k(asked);
   if (!want) return undefined;
-  return catalog.find((e) => k(e.id) === want || k(e.name) === want) ?? catalog.find((e) => needsOf(asked).apps[0] === e.id) ?? catalog.find((e) => k(e.name).startsWith(want) || k(e.id).startsWith(want));
+  // Gmail and Google Calendar are reached with Email and Calendar, where those are to be had.
+  const own = MAILBOX[want] && catalog.find((e) => e.id === MAILBOX[want]);
+  if (own) return own;
+  return catalog.find((e) => k(e.id) === want || k(e.name) === want) ?? catalog.find((e) => isApp(needsOf(asked).apps[0] ?? "?", e.id)) ?? catalog.find((e) => k(e.name).startsWith(want) || k(e.id).startsWith(want));
 }

@@ -1,9 +1,13 @@
+import { lockHere } from "../runner/apart.js";
+import { screenLockedNow } from "../runner/screen-setting.js";
 import { BuiltinTailnet, builtinAddresses, builtinRoute, builtinUdpRoute, keepBuiltin, useBuiltin } from "./tailnet-builtin.js";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
+import { promisify } from "node:util";
 import { visibleExtensionFolder } from "../chrome-link.js";
 import path from "node:path";
 import { createApp } from "../app.js";
@@ -22,6 +26,8 @@ import { Hosts } from "./hosts.js";
 import { keepWhatsNew } from "./whats-new-keep.js";
 import { endTools } from "../runner/spawn-cli.js";
 import { fridayHome, personHome, useFridayHome } from "../own-home.js";
+
+const run = promisify(execFile);
 
 /**
  * Starting Friday on this computer, for the command (main.ts) and the desktop app (desktop.ts) alike.
@@ -50,6 +56,30 @@ export class FridayAlreadyOpen extends Error {
 
 /** When this computer last started, to the second: a lock from before then is stale whatever its pid (pids start over at boot). */
 const bootedAt = () => Math.round(Date.now() / 1000 - os.uptime());
+/**
+ * Which start of the computer this is, by an id the clock has no part in: Linux's boot id, the Mac's boot session. "" where there is
+ * none to read (Windows). `bootedAt` moves when the clock is set, and a live Friday's lock then read as one from before a restart.
+ */
+async function bootId(): Promise<string> {
+  try {
+    if (process.platform === "linux") return (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+    if (process.platform === "darwin") return (await run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], { timeout: 2000 })).stdout.trim();
+  } catch {
+    // Not to be read here: told by the clock, as before.
+  }
+  return "";
+}
+/**
+ * Whether the running process a lock names is the Friday that took it, not another program given its number after a restart. By the
+ * boot's id where both have one; else by the clock, and where that has moved (Windows), by its being the same program as this one.
+ */
+async function sameFriday(pid: number, held: { boot?: unknown; id?: unknown }, id: string): Promise<boolean> {
+  if (id && typeof held.id === "string" && held.id) return held.id === id;
+  if (Math.abs(Number(held.boot) - bootedAt()) < 120) return true;
+  if (process.platform !== "win32") return false;
+  const out = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { timeout: 5000, windowsHide: true }).then((r) => r.stdout, () => "");
+  return out.toLowerCase().includes(`"${path.basename(process.execPath).toLowerCase()}"`);
+}
 /** Whether a process is running. One we may not signal (another user's) is running. */
 function alive(pid: number): boolean {
   try {
@@ -68,7 +98,8 @@ function alive(pid: number): boolean {
  */
 export async function takeLock(home: string): Promise<() => void> {
   const file = path.join(home, "friday.lock");
-  const mine = JSON.stringify({ pid: process.pid, boot: bootedAt(), at: Date.now() });
+  const id = await bootId();
+  const mine = JSON.stringify({ pid: process.pid, boot: bootedAt(), ...(id ? { id } : {}), at: Date.now() });
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
       const fd = openSync(file, "wx", 0o600);
@@ -91,7 +122,7 @@ export async function takeLock(home: string): Promise<() => void> {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
-    type Held = { pid?: unknown; boot?: unknown } | null;
+    type Held = { pid?: unknown; boot?: unknown; id?: unknown } | null;
     let held: Held = null;
     let text = "";
     try {
@@ -114,7 +145,7 @@ export async function takeLock(home: string): Promise<() => void> {
         await new Promise((r) => setTimeout(r, 50));
         continue;
       }
-    } else if (alive(pid) && Math.abs(Number(held.boot) - bootedAt()) < 120) throw new FridayAlreadyOpen(home, pid);
+    } else if (alive(pid) && (await sameFriday(pid, held, id))) throw new FridayAlreadyOpen(home, pid);
     // Stale: its process has gone (or it is from before a restart). Taken over only if it is still the one read, so two starts
     // taking over the same stale lock don't both think they have it.
     try {
@@ -367,6 +398,8 @@ export async function startLocal(o: { home?: string; port?: number; /** A link f
   });
   // Turned on before, so on again: the phone stays connected through a restart.
   void phone.resume();
+  // The screen lock is on: whether it can be applied here is seen now, not as the first tool waits to start (apart.ts).
+  if (screenLockedNow()) void lockHere();
   // Tailscale built into Friday (tailnet-builtin.ts, spec 21): where none is installed, Friday's own starts by itself and lets the
   // tailnet in to the device listener once signed in; Settings › Devices signs it in (the person's own Tailscale login) or turns it off.
   const builtin = new BuiltinTailnet({ dir: path.join(home, "tailnet"), log: (l) => console.log(`[tailnet] ${l}`) });

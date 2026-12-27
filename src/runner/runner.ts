@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { stopCommand } from "./stop-command.js";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { NO_WRITE, objectShape, readJson, updateJson } from "../safe-file.js";
+import { COMPUTER_ITEM, placeName, type Place } from "../screen-place.js";
+import { takePlace } from "./screen-windows.js";
+import { SCREEN_OFF_NOTE, screenOffWords, type ScreenUse } from "../screen-commands.js";
 import { GO_AHEAD_WORDS, guardTool, ownKeysRefusal, type GoAhead, type GuardPlace, type Verdict } from "../guardrails.js";
 import { askTarget } from "../overnight.js";
 import { errorHead } from "../error-head.js";
@@ -12,8 +15,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import WebSocket from "ws";
 import { clock, closingSaid, keepAlive } from "../heartbeat.js";
-import { UNGUARDED_IN_AUTO, TOOL_MODES, CLI_ID, ENGINE_MODELS, ENGINE_NAMES, ENGINE_TOOLS, isEngineEffort, MODEL_DEFAULT_PICK, modeRefusal, type Attachment, type EngineMode, type EngineTool, type ToolCommand, type DiffFile } from "../types.js";
-import { ADAPTERS, DECIDE_YOURSELF, PLAN_REFUSES, askedItem, childEnv, claudeMcpServers, claudePictures, imageType, codexExec, findBin, forgetLoginStatus, launcher, loginStatusCached, loginStatusQuick, tooLongForArgv, withDirs, type Adapter, type AdapterOut, type Launch, type TurnSpec } from "./adapters.js";
+import { ACP_EFFORT_TOOLS, UNGUARDED_IN_AUTO, TOOL_MODES, CLI_ID, ENGINE_MODELS, ENGINE_NAMES, ENGINE_TOOLS, cleanEfforts, effortsFor, isEngineEffort, MODEL_DEFAULT_PICK, type EffortsByModel, type EngineEffort, modeRefusal, type Attachment, type EngineMode, type EngineTool, type ToolCommand, type DiffFile } from "../types.js";
+import { ADAPTERS, DECIDE_YOURSELF, PLAN_REFUSES, askedItem, childEnv, claudeMcpServers, claudePictures, imageType, codexExec, findBin, forgetLoginStatus, launcher, loginStatusCached, loginStatusQuick, tooLongForArgv, withDirs, type Adapter, type AdapterOut, type EffortWas, type Launch, type TurnSpec } from "./adapters.js";
 import { folderVars } from "./environment.js";
 import { applyCopy, baseAfterCommit, checkpoint, checkpointCompanions, restoreCompanions, diffSince, diffTrees, dropShadow, reposInside, fetchBranch, repoInfo, sameTree, sessionBase, setSessionBase, shadowSnapshot, switchBranch, trackBranch, warmSnapshot, type RepoInfo, type Shadow } from "./git.js";
 import { hasCliTranscript, readCliTranscript } from "./imports.js";
@@ -25,12 +28,14 @@ import { dialOptions, getBytes } from "./dial.js";
 import { realPlace } from "./real-place.js";
 import { readRepo, type RepoRequest } from "./repo-read.js";
 import { noteClaudeStarting, readLimits } from "./limits.js";
+import { limitsToSay } from "./share-limits.js";
 import { act, canShowBar, computerUseFull, computerUseOn, onStopAsked, OS_NAME, sayUsing, type ComputerAct, type Screen } from "./computer.js";
 import { accountEnv, DEFAULT_ACCOUNT, getAccount, hasAccounts, isOut, listAccounts, markBack, markOut, nextAccount, preferredAccount, prepareAccountDir, type ToolAccount } from "./accounts.js";
 import { usesApiKey } from "./api-key.js";
+import { claudeSettings, hooksPlugin, type ClaudeSettings } from "./claude-settings.js";
 import { limitHit, policyFlagged } from "../limit-reset.js";
 import { shellName } from "./background.js";
-import { acpAnswerMs, Prespawn, spawnCli, stillRunning, WarmAcp, WarmClaude, type AcpHow, type CliProcess } from "./spawn-cli.js";
+import { acpAnswerMs, Prespawn, spawnCli, stillRunning, WarmAcp, WarmClaude, type AcpHow, type CliProcess, type ServerState } from "./spawn-cli.js";
 import { CODEX_BUILTINS, expandCommand, skillCommands, toolCommandsIn } from "./tool-commands.js";
 import { skillsNote } from "./shared-skills.js";
 import { repoRulesFor } from "./repo-rules.js";
@@ -42,7 +47,7 @@ import { askFacts, type AskFacts } from "./ask-facts.js";
 import { MCP_ASK, decideMcp, projectMcp, type AcpMcpServer, type McpEntry } from "./mcp-servers.js";
 import { acpMount, claudeCodeServers, claudeDenied, claudeMountFile, codexMount, codexOwnServers, mateServers, mountedServers, type Held } from "./connections.js";
 import { LEVEL_LABEL, toolLevel, within, type MateApps } from "../mate-apps.js";
-import { idleTaskEnd, nodeForScripts, refusedFlag } from "./adapters.js";
+import { crushReadable, idleTaskEnd, looseJson, nodeForScripts, refusedFlag } from "./adapters.js";
 import { BgChecks } from "./bg-checks.js";
 import { claudeAnswerInput, claudeQuestions, DECIDE_GIVEN, NOBODY_ANSWERED, questionItem } from "../live-question.js";
 import type { Ask } from "../ask-parse.js";
@@ -53,9 +58,14 @@ import { ensureOrchestrateSkill } from "../orchestrate-skill.js";
 import { personHome } from "../own-home.js";
 import { libraryDir } from "./skill-library.js";
 import { boxedCli, CLI_NOTE, commandEnv, ensureCli, NO_MCP, withoutFriday } from "./friday-cli.js";
-import { acpEntry, boxedMcp, ensureCopilotPlugin, ensureCursorEntry, ensureGuardShim, ensureHookShim, ensurePiStop, ensureStopShim, keepScript, openFridayMcp, type CallHow, type FridayMcp, type ListHow, type MeshAnswer } from "./friday-mcp.js";
+import { asideNote, begins, begunAs, claudeSetup, fitting, helperFiles, kitNow, lightSettings, namedIn, sawServers, sawTools, setAside, settingsTag, spoken, toolName, USE_SERVER, type Aside } from "./light-start.js";
+import { acpEntry, boxedMcp, ensureCopilotPlugin, ensureCursorEntry, ensureGuardShim, ensureHookShim, ensurePiStop, ensureScreenFiles, ensureStopShim, keepScript, openFridayMcp, type CallHow, type FridayMcp, type ListHow, type MeshAnswer } from "./friday-mcp.js";
 import { BLOCK, stackFor } from "./stack.js";
 import { hookCommand } from "./codex-hook.js";
+import { openScreenHook, SCREEN_ASK_MS, type ScreenHook } from "./screen-hook.js";
+import { screenUseIn } from "./screen-scripts.js";
+import { screenOffNow } from "./screen-setting.js";
+import { screenWay, takesScreenWay, type ScreenWay } from "./screen-way.js";
 import { copilotHook } from "./copilot-hook.js";
 import { museHook, museSettings } from "./muse-hook.js";
 import { piHook } from "./pi-hook.js";
@@ -64,7 +74,7 @@ import { OPENCODE_VARS } from "./opencode-mode.js";
 import { kiloStart } from "./kilo-mode.js";
 import { openCodeStart } from "./opencode-mode.js";
 import { openCodeVersion } from "./tool-version.js";
-import { joinHooks, openStopHook, stopHookWanted, type LaneHook, type StopAsk } from "./stop-hook.js";
+import { joinHooks, openStopHook, stopHookWanted, takesHooks, type LaneHook, type StopAsk } from "./stop-hook.js";
 import { guardAnswer, guardedPath, guardSettings, guardWanted, hookNode } from "./tool-hooks.js";
 import { laneHash, prepareSandbox, sandboxLaunch } from "./sandbox.js";
 import { depsWriteGuard, onWorkspace, runSetup, workspaceAt } from "./workspaces.js";
@@ -73,7 +83,7 @@ import { dockerBin, dockerState, ensureDocker, howSignIn, nodeModulesVolume, rea
 import { binOf, detectFolder, folderSetup, imagePlan, loadSetup } from "./sandbox-setup.js";
 import { canScreenshot, holdOffOwnApp, screenshot } from "./screenshot.js";
 import { keepPictures } from "./tool-pictures.js";
-import { keepFull } from "./output-keep.js";
+import { keepFull, LOG_MAX, messageText } from "./output-keep.js";
 import { firstWordMs, hungMs, isHung, neverStarted, quietMs, Silence, sleepWatch, treeCpu } from "./hung.js";
 import { localEdition } from "../local-edition.js";
 
@@ -228,6 +238,8 @@ type ServerMsg =
   | { kind: "screen.go"; id: string }
   /** A message for the turn running now, to read at its next step (Parser.steer); answered with `steer.result`. */
   | { kind: "steer"; id: string; text: string }
+  /** Say what the tool's plan stands at now (shareLimits). */
+  | { kind: "limits" }
   /** A person's answer to what the tool is waiting on mid-turn (an `engine.approval` sent `live`). */
   | { kind: "approval"; id: string; approve: boolean; /** Friday's own answer (a teammate's go-ahead while the person is away, or left unanswered): what to tell the tool. */ note?: string; /** The person's words, for the tool's own question (live-question.ts). */ answer?: string }
   /** Someone else in the session asking to read the folder this runner opened. */
@@ -312,7 +324,7 @@ const ATTACH_WAIT_MS = 120_000;
 /** How many times a hung turn is started again on the same tool before it is ended (hung.ts): each try costs a hang's twenty minutes. */
 export const HANG_RESTARTS = 2;
 /** What a tool says that isn't it working on the turn: which conversation it is in, what it offers (see Runner.turn, `spoke`). */
-const BOOKKEEPING = new Set<string>(["session", "models", "efforts", "commands"]);
+const BOOKKEEPING = new Set<string>(["session", "models", "efforts", "effortWas", "commands"]);
 /** A notification from a tool spoken to over JSON-RPC (Codex's app-server, ACP), as against a reply to a request of ours. */
 const TOOL_NOTICE = /"method"\s*:\s*"/;
 /** One about the conversation or the account, not the turn's work. */
@@ -428,22 +440,59 @@ export async function knownModels(tool: EngineTool): Promise<{ id: string; label
   return list;
 }
 /**
- * The effort levels a tool spoken to over ACP said it has (its `thought_level` option), kept on disk by tool, as its models are:
- * said to the server as the lane attaches (EngineInfo.efforts), so the effort pill offers them. Learned in a conversation, they
- * show from the next time the agent connects.
+ * The effort levels a tool spoken to over ACP said each of its models has, kept on disk by tool, as its models are: said to the
+ * server as the lane attaches (EngineInfo.effortsByModel), so the effort pill offers them, and to the new-thread pickers (local-api
+ * `models`). Learned from the tool's own list or as a conversation opens, whichever was last. A file from before they were kept by
+ * model is one list for the tool (`flat`), read until something is known by model.
  */
 const effortsFile = (tool: EngineTool) => path.join(process.env.FRIDAY_STATE_DIR || path.join(homedir(), ".friday"), `${tool}-efforts.json`);
-export async function knownEfforts(tool: EngineTool): Promise<string[]> {
+/** One write at a time per tool: two lanes learning at once each keep what the other learned. */
+const effortsKeeping = new Map<EngineTool, Promise<void>>();
+export async function knownEfforts(tool: EngineTool): Promise<{ flat: EngineEffort[]; models: EffortsByModel }> {
+  await effortsKeeping.get(tool);
+  return readEfforts(tool);
+}
+async function readEfforts(tool: EngineTool): Promise<{ flat: EngineEffort[]; models: EffortsByModel }> {
   const saved = await readFile(effortsFile(tool), "utf8")
     .then((t) => JSON.parse(t) as unknown)
-    .catch(() => []);
-  return Array.isArray(saved) ? saved.filter(isEngineEffort) : [];
+    .catch(() => null);
+  return { flat: Array.isArray(saved) ? saved.filter(isEngineEffort) : [], models: cleanEfforts(saved, 600) ?? {} };
 }
-function rememberEfforts(tool: EngineTool, list: string[]): void {
+export function rememberEfforts(tool: EngineTool, models: EffortsByModel): void {
+  if (!Object.keys(models).length) return;
   const file = effortsFile(tool);
-  void mkdir(path.dirname(file), { recursive: true })
-    .then(() => writeFile(file, JSON.stringify(list.filter(isEngineEffort))))
+  const run = (effortsKeeping.get(tool) ?? Promise.resolve())
+    .then(async () => {
+      const had = (await readEfforts(tool)).models;
+      const next = { ...had, ...models };
+      if (JSON.stringify(next) === JSON.stringify(had)) return;
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(next));
+    })
     .catch(() => {});
+  effortsKeeping.set(tool, run);
+}
+
+/**
+ * What each ACP conversation's effort setting was before Friday set a level in it, beside the conversations themselves: the tool may
+ * keep that level with the conversation, so Auto still goes back once Friday or the tool has started again.
+ */
+const effortsWere = new Map<string, EffortWas | null>();
+async function effortWas(conversation: string): Promise<EffortWas | undefined> {
+  if (!effortsWere.has(conversation)) {
+    const [model, value] = await remembered().then((all) => JSON.parse(all[`${conversation}|effort`] ?? "[]") as unknown[]).catch(() => []);
+    effortsWere.set(conversation, typeof model === "string" && typeof value === "string" ? { model, value } : null);
+  }
+  return effortsWere.get(conversation) ?? undefined;
+}
+function keepEffortWas(conversation: string, was: EffortWas | null): void {
+  effortsWere.set(conversation, was);
+  const key = `${conversation}|effort`;
+  void updateJson(stateFile(), { shape: rememberedShape, empty: (): Record<string, string> => ({}) }, (all) => {
+    if (was) all[key] = JSON.stringify([was.model, was.value]);
+    else if (key in all) delete all[key];
+    else return NO_WRITE;
+  }).catch(() => {});
 }
 
 /** Codex's own /review or /compact as typed, as TurnSpec.command: what follows the name is what to review. */
@@ -456,7 +505,9 @@ export function builtinOf(text: string): { command: NonNullable<TurnSpec["comman
 export const busyElsewhere = (error: string): boolean =>
   /(?:thread\/resume|session\/load) failed/.test(error) && /in use|already (?:open|loaded|running|active|attached|subscribed)|locked|busy|another (?:process|client|session)/i.test(error);
 
-export function rememberModels(tool: EngineTool, list: { id: string; label: string }[]): void {
+export function rememberModels(tool: EngineTool, said: { id: string; label: string; efforts?: EngineEffort[] }[]): void {
+  rememberEfforts(tool, Object.fromEntries(said.flatMap((m) => (m.efforts ? [[m.id, m.efforts]] : []))));
+  const list = said.map(({ id, label }) => ({ id, label }));
   if (!list.length || JSON.stringify(acpModels.get(tool)) === JSON.stringify(list)) return;
   acpModels.set(tool, list);
   const file = acpModelsFile(tool);
@@ -668,6 +719,32 @@ export class Runner {
   }
   /** Its tool runs on an API key or a cloud provider, not on its host's own plan (api-key.ts). */
   private apiKey = false;
+  private async byUse(tool: EngineTool): Promise<boolean> {
+    await this.readOwn().catch((e: Error) => { throw new RunnerError(e.message); });
+    return !!this.own?.byUse || (await usesApiKey(tool, { ...childEnv(), ...accountEnv(tool, this.account?.id) }).catch(() => false));
+  }
+  /** The settings file the person picked for Claude Code (claude-settings.ts), as the next start has it, and Friday's hooks beside it. */
+  private own: ClaudeSettings | null = null;
+  private ownPlugin: string | null = null;
+  /** Read afresh before every start. Throws when it can't be used: never started without it. */
+  private async readOwn(): Promise<void> {
+    if (this.opts.tool !== "claude" || this.opts.sandbox) return;
+    this.own = await claudeSettings(this.account?.id);
+    // Its lighter start is a settings file of Friday's, and Claude Code takes one: with the person's own, it starts with everything.
+    if (this.own && this.aside) (this.aside = null), (this.lightNote = ""), this.warm?.without([]);
+  }
+  /** After hooksReady. A plugin that can't be written stops the start too: Friday's hooks are never left out quietly. */
+  private async fileOwn(): Promise<void> {
+    await this.readOwn();
+    const from = this.freehand ? this.screenSettings : this.hookSettings;
+    this.ownPlugin = this.own && from ? await this.ownHooks(from, this.freehand ? "freehand" : "turn") : null;
+  }
+  private async ownHooks(settings: string, what: string): Promise<string> {
+    const text = settings.trimStart().startsWith("{") ? settings : await readFile(settings, "utf8");
+    const dir = this.friday!.urlFile.replace(/\.url$/, `.${what}-plugin`);
+    this.systemFiles.add(dir);
+    return hooksPlugin(dir, (JSON.parse(text) as { hooks: Record<string, unknown> }).hooks);
+  }
   /** The picked conversation couldn't be found, so this lane's CLI carries on in a fresh one, which has none of its memory. */
   private lost = false;
   /** The standing instructions the CLI's conversation was last given, so a tool that takes them in its prompt is told again only when they change. */
@@ -683,6 +760,8 @@ export class Runner {
   private work = false;
   /** This tool turned its effort flag away as unknown (an older version): its turns run without one from then on. */
   private noEffort = false;
+  /** The levels by model the server has from this runner: a turn that finds others says so (`engine.efforts`). */
+  private effortsSaid: EffortsByModel = {};
   /** Flags of its own this tool's version refused as unknown (see Adapter.optional): left off from then on. */
   private skipFlags = new Set<string>();
   /** The project's MCP servers, for a tool spoken to over ACP (see mcp-servers.ts): read as the lane opens and before each turn. */
@@ -840,6 +919,9 @@ export class Runner {
       // token instead of this computer's sign-in.
       if (o.sandbox) {
         // Its tools, sign-in and the folder's setup, as Sandbox › Set up has them (sandbox-setup.ts).
+        // A container has neither the settings file picked for Claude Code nor the sign-in it names: not run on another instead.
+        const file = tool === "claude" ? await claudeSettings().catch((e: Error) => { throw new RunnerError(e.message); }) : null;
+        if (file) throw new RunnerError(`${this.label} is set to start with ${file.name}, which the sandbox can't use. Run this thread on this computer, or set Settings › Coding tools › Claude Code settings file to None.`);
         const setup = await loadSetup();
         if (!setup.tools.includes(tool)) throw new RunnerError(`${this.label} isn't in the sandbox yet. On the new-thread page, Sandbox › Set up › Tools: turn it on and update the image.`);
         // Docker off: started now with this computer's engine (sandbox-manage.ts), the page counting while it comes up.
@@ -885,7 +967,7 @@ export class Runner {
       let acct = this.account && this.account.id !== DEFAULT_ACCOUNT ? this.account.id : undefined;
       // On a key its owner pays for by use, or on a person's own plan: the server keeps a personal plan to its owner's work
       // (api-key.ts, own-plan.ts). Read from the settings it starts with, never from a key or a token.
-      this.apiKey = await usesApiKey(tool, { ...childEnv(), ...accountEnv(tool, this.account?.id) }).catch(() => false);
+      this.apiKey = await this.byUse(tool);
       const bin = o.bin ?? (await startChecks.findBin(tool));
       if (!bin) throw new RunnerError(`Couldn't find ${this.label} on this machine. Install it and log in, then try again.`);
       // Say so now rather than after the team's first instruction fails. An
@@ -903,7 +985,7 @@ export class Runner {
         this.log(`${this.label}'s ${this.account!.label} account, the one for new sessions, isn't signed in here, so this starts on its own sign-in`);
         this.account = (await listAccounts(tool as "claude" | "codex"))[0]!;
         acct = undefined;
-        this.apiKey = await usesApiKey(tool, childEnv()).catch(() => false);
+        this.apiKey = await this.byUse(tool);
         signedIn = await signedInAs(undefined);
       }
       if (!signedIn && acct) throw new RunnerError(`${this.label}'s ${this.account!.label} account isn't signed in on this machine. Sign in to it from Friday's tool settings, then connect again.`);
@@ -995,9 +1077,16 @@ export class Runner {
 
     await this.lookVersion();
     // The effort levels its ACP tool said it has, last time it was asked (see knownEfforts), for the effort pill.
-    const efforts = o.tool && ADAPTERS[o.tool].interactive && !ADAPTERS[o.tool].dialect ? await knownEfforts(o.tool) : [];
+    const known: Awaited<ReturnType<typeof knownEfforts>> = o.tool && ADAPTERS[o.tool].interactive && !ADAPTERS[o.tool].dialect ? await knownEfforts(o.tool) : { flat: [], models: {} };
+    // A long list (OpenCode's, Kilo's hundreds) doesn't fit the address it is sent on: its own model's then, and the rest as they are used.
+    const own = o.model ?? "";
+    const levels = JSON.stringify(known.models).length <= 6_000 ? known.models : Object.hasOwn(known.models, own) ? { [own]: known.models[own]! } : {};
+    this.effortsSaid = levels;
+    // One list too, its model's, for a server from before they were sent by model.
+    const efforts = effortsFor({ tool: o.tool, efforts: known.flat, effortsByModel: known.models }, o.model) ?? [];
     const qs = new URLSearchParams({
-      ...(efforts.length ? { efforts: efforts.join(",") } : {}),
+      ...(known.flat.length || Object.keys(known.models).length ? { efforts: efforts.join(",") } : {}),
+      ...(Object.keys(levels).length ? { effortsByModel: JSON.stringify(levels) } : {}),
       ...(this.toolVersion ? { toolVersion: this.toolVersion } : {}),
       session: o.session,
       invite: o.invite,
@@ -1188,8 +1277,9 @@ export class Runner {
       // Claude Code after the snapshot and any checkpoint being taken, not beside them: on Windows a CLI being started holds the
       // pipes of the gits running then, and the checkpoint before the first turn took three times as long. With no checkpoint
       // running it starts as soon as the snapshot is in, rather than a fixed 1.5s later in case a turn came.
-      void Promise.all([warming, this.mcpServers(), this.loadSkills().then(() => this.systemFileFor(this.noted(note))), this.readConnections()]).then(async ([, mcp, systemFile]) => {
+      void Promise.all([warming, this.mcpServers(), this.loadSkills().then(() => this.systemFileFor(this.noted(note))), this.readConnections(), this.hooksReady.then(() => this.fileOwn())]).then(async ([, mcp, systemFile]) => {
         await this.checkpointing;
+        await this.fileLight();
         warm.prepare(this.launch.command, [...this.launch.prefix, ...ADAPTERS.claude.args({ ...this.spec("", note, mcp, undefined, undefined, effort), ...(systemFile ? { systemFile } : {}) })], this.spawnOptions());
       }).catch(() => {
         // Not kept warm this time: the turn starts its own, and an unhandled rejection here would end the runner.
@@ -1198,7 +1288,7 @@ export class Runner {
     // An ACP tool too, with the conversation the first turn carries on open in it, or a new one.
     const acp = this.acp;
     // Nor on a copy: Codex's warm server would open the shared thread itself, which the terminal still has open.
-    if (acp && warmAtStart(o, this.forkNext) && o.tool && !ADAPTERS[o.tool].unavailable?.()) void Promise.all([warming, this.readAcpMcp(), this.loadSkills()]).then(() => acp.prepare(this.acpHow(this.spec("", "", [], undefined, undefined, effort))));
+    if (acp && warmAtStart(o, this.forkNext) && o.tool && !ADAPTERS[o.tool].unavailable?.()) void Promise.all([warming, this.readAcpMcp(), this.loadSkills(), this.hooksReady]).then(() => acp.prepare(this.acpHow(this.spec("", "", [], undefined, undefined, effort))));
   }
 
   /** Where the folder stood when this thread was made ready (ready), and the branch it has been put on since, for its first turn to say. */
@@ -1255,6 +1345,7 @@ export class Runner {
       resumeId: this.resumeId,
       ...(adapter.dialect ? { dialect: adapter.dialect } : {}),
       ...(spec.codexHook ? { codexHook: spec.codexHook } : {}),
+      ...(spec.codexScreen ? { codexScreen: spec.codexScreen } : {}),
       ...(spec.acpMcp?.length ? { mcpServers: spec.acpMcp } : {}),
     };
   }
@@ -1268,6 +1359,7 @@ export class Runner {
       // preview_screenshot is offered only when the desktop app is here to take it, and its picture is taken here: the server
       // checks the ask and says what to capture.
       const call = async (name: string, args: Record<string, unknown>, signal: AbortSignal, how: CallHow): Promise<MeshAnswer> => {
+        if (name === USE_SERVER.name) return this.useServer(String(args.name ?? args.server ?? "").slice(0, 400));
         const r = await this.meshAsk(name, args, signal, how);
         // computer: checked by the server, done here, on this computer (computer.ts).
         if (r.computer) return this.computerTurn(r.computer, signal);
@@ -1287,7 +1379,9 @@ export class Runner {
         const os = canShowBar() && (await computerUseOn()) ? OS_NAME[process.platform] : undefined;
         // Asked ahead of any tool (openFridayMcp, for the kept list): as this lane's tool will ask.
         const command = how ? how.command : this.byCommand;
-        return this.meshAsk("__list", { ...(canScreenshot() ? { screenshot: true } : {}), ...(os ? { computer: os } : {}), ...(command ? { command: true } : {}), ...(how?.full ? { full: true } : {}) });
+        const listed = await this.meshAsk("__list", { ...(canScreenshot() ? { screenshot: true } : {}), ...(os ? { computer: os } : {}), ...(command ? { command: true } : {}), ...(how?.full ? { full: true } : {}) });
+        await this.readLight();
+        return listed.tools?.length && this.aside?.servers.length ? { ...listed, tools: [...listed.tools, USE_SERVER] } : listed;
       };
       this.offStop = onStopAsked((key) => {
         if (key !== this.usingKey) return;
@@ -1305,7 +1399,8 @@ export class Runner {
       const node = await nodeForScripts();
       this.friday = await openFridayMcp({ tools, call, hook: (e) => this.screen?.onHook(e), ask: async (e, signal) => this.screen?.ask(e, signal) ?? null, guard: (e) => this.onGuard(e) }, node);
       this.hookNode = screenNode(node, process.execPath, !!process.versions.electron);
-      await this.prepareHooks().catch(() => {});
+      // Not waited for here: joining goes on beside it, and only the tool's own start needs it.
+      this.hooksReady = this.prepareHooks().catch(() => {}).then(() => this.released && this.closeHooks());
       if (this.opts.tool === "cursor") await ensureCursorEntry(this.friday.spec).catch(() => {});
     } catch (e) {
       this.log(`The tools for talking to the other agents couldn't be set up: ${(e as Error).message}`);
@@ -1315,6 +1410,8 @@ export class Runner {
   /** Allowed to use this computer, by the person, for this runner's time on the lane: asked once (computerTurn). A teammate's
    *  yes lasts its turn: a crew can run for days on its own. */
   private computerOk = false;
+  /** The one app or window that yes was for, picked on the card (screen-place.ts); null is everything. */
+  private place: Place | null = null;
   /** Said no to this turn: it isn't asked again until the next (an agent told what's on screen to keep asking can't). */
   private computerNo = false;
   /** Stopped from the bar this turn: Full access (computerUseFull) asks again rather than carrying on. */
@@ -1340,6 +1437,7 @@ export class Runner {
   /** A new turn: a no is forgotten, and a teammate asks again. */
   private computerTurnStarts(): void {
     this.computerNo = false;
+    this.screenSaid = false;
     this.computerStopped = false;
     // Its card went with the turn before (asks are cleared as a turn starts): the next call puts up another.
     this.computerAsking = null;
@@ -1354,12 +1452,12 @@ export class Runner {
    */
   private async goAheadTurn(name: string, args: Record<string, unknown>, g: NonNullable<MeshAnswer["goAhead"]>, signal: AbortSignal, how: CallHow): Promise<MeshAnswer> {
     const yes = await new Promise<boolean | null>((resolve) => {
-      const ask = { scope: "turn" as const, item: g.item, why: `${GO_AHEAD_WORDS[g.tag]}: ${g.why}`, guard: g.tag, requestId: randomUUID(), input: {}, reply: (y: boolean) => resolve(y) };
+      const ask = { scope: "turn" as const, item: g.item, ...(g.more?.length ? { more: g.more } : {}), ...(g.hostsOwn ? { hostsOwn: true } : {}), why: `${GO_AHEAD_WORDS[g.tag]}: ${g.why}`, guard: g.tag, requestId: randomUUID(), input: {}, reply: (y: boolean) => resolve(y) };
       if (this.holding) this.waitingAsks.push(ask);
       else this.putAsk(ask);
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
-    if (yes === null) return { output: "Stopped while the person was being asked. Nothing was clicked.", isError: true };
+    if (yes === null) return { output: "Stopped while the person was being asked. Nothing was done.", isError: true };
     if (!yes) return { output: "The person said no to that, so it wasn't done. Don't do it another way: ask them what they'd rather.", isError: true };
     const { __pass: _, ...rest } = args;
     return this.meshAsk(name, { ...rest, __pass: g.pass }, signal, { ...how, id: `${how.id}-go` });
@@ -1371,31 +1469,67 @@ export class Runner {
    * saying who is using the computer while it does, gone a few seconds after the last action.
    */
   private async computerTurn(a: ComputerAct, signal: AbortSignal): Promise<MeshAnswer> {
+    const no = await this.computerAsk(signal);
+    if (no) return { output: no, isError: true };
+    this.usingNow();
+    this.acting++;
+    const stop = (this.computerStop ??= new AbortController());
+    const both = AbortSignal.any([signal, stop.signal]);
+    try {
+      const { answer, screen } = await act(a, this.lastScreen, both, { lane: this.usingKey, name: this.label, place: this.place });
+      if (stop.signal.aborted) return { output: "The person pressed Stop on the bar: you may not use the computer again without asking.", isError: true };
+      if (screen) this.lastScreen = screen;
+      const last = answer.content?.at(-1) as { type?: string; text?: string } | undefined;
+      if (this.place && last?.type === "text") last.text += ` The person let you use only ${placeName(this.place)}: this is its window, and clicks and keys anywhere else are refused.`;
+      return answer;
+    } finally {
+      if (--this.acting === 0) {
+        if (this.computerStop === stop) this.computerStop = null;
+        this.usingFor(6000);
+      }
+    }
+  }
+  private usingNow(): void {
+    if (this.usingTimer) clearTimeout(this.usingTimer);
+    this.usingTimer = null;
+    sayUsing(this.usingKey, this.label);
+  }
+  private usingFor(ms: number): void {
+    if (this.usingTimer) clearTimeout(this.usingTimer);
+    this.usingTimer = setTimeout(() => this.usingDone(), ms);
+  }
+
+  /**
+   * Whether this lane may use the screen now: null for yes, else why not, for its agent to read. Asked of the person the first time,
+   * for the `computer` tool and for a command that does the same by itself (screenHeld) alike.
+   */
+  private async computerAsk(signal: AbortSignal): Promise<string | null> {
     if (!(await computerUseOn())) {
       // Off takes back every yes: turned on again, it asks again.
       this.computerOk = false;
-      return { output: "Computer use is off on this computer: its owner turns it on in Friday's Settings › Permissions.", isError: true };
+      return "Computer use is off on this computer: its owner turns it on in Friday's Settings › Permissions.";
     }
     // The bar, with Stop, is what the person is promised: no desktop app here (a runner on its own), no computer use.
-    if (!canShowBar()) return { output: "Computer use needs Friday's desktop app open on this computer, to show the person the bar with Stop while you use it.", isError: true };
+    if (!canShowBar()) return "Computer use needs Friday's desktop app open on this computer, to show the person the bar with Stop while you use it.";
     // Plan and Edits change nothing outside the folder; a computer can do anything a person can.
-    if (this.mode !== "full") return { output: computerRefused(this.opts.mode ?? "full", this.mode), isError: true };
-    if (this.computerNo) return { output: "The person said no to you using their computer for this. Don't ask again: do it another way, or ask them what they'd rather.", isError: true };
+    if (this.mode !== "full") return computerRefused(this.opts.mode ?? "full", this.mode);
+    if (this.computerNo) return "The person said no to you using their computer for this. Don't ask again: do it another way, or ask them what they'd rather.";
     // Full access: no ask, the bar with Stop still shows; a Stop pressed on it this turn makes it ask again.
-    if (!this.computerOk && !this.computerStopped && (await computerUseFull())) this.computerOk = true;
+    if (!this.computerOk && !this.computerStopped && (await computerUseFull())) (this.computerOk = true), (this.place = null);
     if (!this.computerOk) {
       // Answered whenever it is, even after this call gave up waiting: their yes still counts for the next.
       this.computerAsking ??= new Promise<boolean>((resolve) => {
         const ask = {
           scope: "turn" as const,
-          item: "Use this computer: see the screen, move the mouse and type",
+          item: COMPUTER_ITEM,
           why: `${this.label} wants to see your screen and use your mouse and keyboard ${this.opts.keepAs ? "for this task" : "in this session"}. A bar on the screen shows while it does, with Stop.`,
           hostsOwn: true,
           requestId: randomUUID(),
           input: {},
           reply: (yes: boolean) => {
             this.computerAsking = null;
-            if (yes) this.computerOk = true;
+            const place = takePlace(this.usingKey);
+            if (yes) (this.computerOk = true), (this.place = place);
             else this.computerNo = true;
             this.lastScreen = null;
             this.log(yes ? "allowed to use this computer" : "refused the computer");
@@ -1410,28 +1544,47 @@ export class Runner {
         void asked.then(resolve);
         signal.addEventListener("abort", () => resolve(null), { once: true });
       });
-      if (yes === null) return { output: "The person hasn't answered yet, and this call was stopped. Their answer is still asked for in the session.", isError: true };
-      if (!yes) return { output: "The person said no to you using their computer for this. Don't ask again: do it another way, or ask them what they'd rather.", isError: true };
+      if (yes === null) return "The person hasn't answered yet, and this call was stopped. Their answer is still asked for in the session.";
+      if (!yes) return "The person said no to you using their computer for this. Don't ask again: do it another way, or ask them what they'd rather.";
     }
-    if (signal.aborted) return { output: "Stopped.", isError: true };
-    if (this.usingTimer) clearTimeout(this.usingTimer);
-    this.usingTimer = null;
-    sayUsing(this.usingKey, this.label);
-    this.acting++;
-    const stop = (this.computerStop ??= new AbortController());
-    const both = AbortSignal.any([signal, stop.signal]);
-    try {
-      const { answer, screen } = await act(a, this.lastScreen, both, { lane: this.usingKey, name: this.label });
-      if (stop.signal.aborted) return { output: "The person pressed Stop on the bar: you may not use the computer again without asking.", isError: true };
-      if (screen) this.lastScreen = screen;
-      return answer;
-    } finally {
-      if (--this.acting === 0) {
-        if (this.computerStop === stop) this.computerStop = null;
-        if (this.usingTimer) clearTimeout(this.usingTimer);
-        this.usingTimer = setTimeout(() => this.usingDone(), 6000);
-      }
-    }
+    return signal.aborted ? "Stopped." : null;
+  }
+
+  /** What a tool's call does with this computer's screen by itself, past the `computer` tool (screen-commands.ts). */
+  private screenUse(tool: string, input: Record<string, unknown>, cwd?: string): ScreenUse | null {
+    return this.opts.sandbox ? null : screenUseIn(cwd ? path.resolve(this.opts.cwd, cwd) : this.opts.cwd, tool, input);
+  }
+  /** Why a command was refused, for a tool whose refusal carries no words; said once, then "". */
+  private screenWhy: string | null = null;
+  /** Said in the thread this turn already: one line, however often its agent tries. */
+  private screenSaid = false;
+  /**
+   * A command that sees the screen or uses the mouse and keyboard by itself: null when it may run, else why not. Off, it is refused in
+   * every mode; on, it is held to the same yes, bar and Stop as the `computer` tool . In Manual its own card asks.
+   */
+  private async screenHeld(use: ScreenUse, item: string, signal: AbortSignal): Promise<string | null> {
+    if (screenOffNow()) return this.screenOff(use, item);
+    if (this.mode !== "full") return null;
+    const no = await this.computerAsk(signal);
+    if (no) return no;
+    // A command can't be held to one window.
+    if (this.place) return `Not run (${use.what}): the person let you use only ${placeName(this.place)}, through Friday's computer tool. Use that, not a command.`;
+    // What it does with it once it runs can't be followed: the bar shows for a while after it starts.
+    this.usingNow();
+    if (!this.acting) this.usingFor(20_000);
+    return null;
+  }
+  private screenOff(use: ScreenUse, item: string): string {
+    this.computerOk = false;
+    this.log(`refused (the screen is off for agents): ${use.what}`);
+    if (!this.screenSaid) this.send({ kind: "event", body: { type: "guard.refused", item: item.slice(0, 400) || use.what, why: "Screen use is turned off in Settings." } });
+    this.screenSaid = true;
+    return screenOffWords(use);
+  }
+  /** Its hook before a command (screen-hook.ts), answered. In Manual a command it lets by is then asked about as any other. */
+  private async onScreenHook(tool: string, input: Record<string, unknown>, signal: AbortSignal, cwd?: string): Promise<string | null> {
+    const use = this.screenUse(tool, input, cwd);
+    return use ? this.screenHeld(use, askedItem(tool, input).item || tool, AbortSignal.any([signal, AbortSignal.timeout(SCREEN_ASK_MS)])) : null;
   }
 
   /** Whether what this runner says reaches the server now: on its own connection, or that of the runner that took its turn on. */
@@ -1679,6 +1832,7 @@ export class Runner {
     if (this.contextAsked && Date.now() - this.contextAsked.at < 20_000) return this.contextAsked.p;
     const p = (async () => {
       const mcp = await this.mcpServers().catch(() => [] as string[]);
+      await this.fileOwn();
       const { ask: _, ...spec } = this.spec("/context", this.noted(this.sentSystem ?? ""), mcp);
       const args = ADAPTERS.claude.args({ ...spec, ...(this.resumeId ? { fork: true } : {}) });
       const proc = spawnCli(this.launch!.command, [...this.launch!.prefix, ...args], this.spawnOptions());
@@ -1801,6 +1955,7 @@ export class Runner {
     // Windows), is told them in its standing note instead (see withDirs).
     const own = this.dirsByFlag();
     const hook = this.freehand ? undefined : this.toolHook?.();
+    const screenWay = this.screenWay(mode);
     // The person's own OPENCODE_CONFIG_CONTENT stays under what a mode sets, except in a sandbox, which has none of this computer's.
     const env = tool === "opencode" || tool === "kilo" ? (this.opts.sandbox ? {} : this.spawnOptions().env) : {};
     const openCode = tool === "opencode" ? openCodeStart(this.toolVersion, this.opts.cwd, env) : tool === "kilo" ? kiloStart(this.opts.cwd, env) : undefined;
@@ -1811,9 +1966,15 @@ export class Runner {
       // Freehand: the repo's rules and, for a tool with no flag for them, the other folders, as plain facts (freehand-note.ts).
       system: this.freehand ? this.freeNote() : own ? this.noted(system) : withDirs(this.noted(system), dirs),
       ...(dirs.length ? { dirs } : {}),
-      ...(this.hookSettings && !this.freehand ? { settings: this.hookSettings } : {}),
+      // Freehand has none of Friday's nudges; what keeps the screen the person's still holds there.
+      ...(this.own ? { ownSettings: { file: this.own.file, ...(this.ownPlugin ? { plugin: this.ownPlugin } : {}) } } : {}),
+      ...(this.freehand ? (this.screenSettings ? { settings: this.screenSettings } : {}) : (this.lightFile ?? this.hookSettings) ? { settings: (this.lightFile ?? this.hookSettings)! } : {}),
       ...(this.codexHook && !this.freehand ? { codexHook: this.codexHook } : {}),
+      ...(this.codexScreen ? { codexScreen: this.codexScreen } : {}),
+      ...(this.opts.sandbox ? {} : { screened: (name: string, input: Record<string, unknown>, cwd?: string) => !!this.screenUse(name, input, cwd) }),
+      ...(tool === "claude" && !this.opts.sandbox && !this.screenHook ? { shellAsks: true } : {}),
       ...(hook ? { hook } : {}),
+      ...(screenWay ? { screenWay } : {}),
       ...(openCode ? { openCode } : {}),
       ...(grant ? { grant } : {}),
       ...(runs ? { model: runs } : {}),
@@ -1845,7 +2006,110 @@ export class Runner {
    */
   private loadSkills(): Promise<void> {
     // The repo's rules are read every time (a small file, and one edited a moment ago must reach the next turn), beside the skills.
-    return Promise.all([this.loadRules(), this.loadSkillNote()]).then(() => {});
+    return Promise.all([this.loadRules(), this.loadSkillNote(), this.readLight()]).then(() => {});
+  }
+  /** What this conversation starts without (light-start.ts), and what of it has been turned on since. Null: nothing, it starts as it is. */
+  private aside: Aside | null = null;
+  private asideOn = new Set<string>();
+  private trimSkills = false;
+  private lightNote = "";
+  /** The tool's settings with that in them, once there is something to say; else hookSettings alone. */
+  private lightFile: string | null = null;
+  private lightLook: Promise<void> | null = null;
+  /** It joined a conversation begun without this, which is left as it is; the next one it begins is not. */
+  private lightLeft = false;
+  /** Which conversation this lane carries on has been looked up: a start worked out before that would be a new one's. */
+  private resumeKnown = false;
+  /** Settled once: a conversation is started the same way each turn, or what it has cached is thrown away. */
+  private readLight(): Promise<void> {
+    const o = this.opts;
+    if (o.tool !== "claude" || o.sandbox || !this.friday || !this.resumeKnown || this.freehand || this.own || process.env.FRIDAY_FULL_START) return Promise.resolve();
+    if (this.lightLeft && !this.resumeId) (this.lightLook = null), (this.lightLeft = false);
+    return (this.lightLook ??= (async () => {
+      const home = (this.spawnOptions().env as Record<string, string | undefined> | undefined)?.CLAUDE_CONFIG_DIR;
+      const dir = home || path.join(homedir(), ".claude");
+      const k = await kitNow();
+      const was = this.resumeId ? await begunAs(this.resumeId) : null;
+      // Begun before this, or outside Friday: it goes on with the start it had.
+      if (this.resumeId && !was) return void (this.lightLeft = true);
+      const setup = await claudeSetup(dir, home ? path.join(home, ".claude.json") : path.join(homedir(), ".claude.json"));
+      this.trimSkills = !setup.skillRoom;
+      if (was) {
+        this.aside = { servers: was.servers, agents: was.agents };
+        this.asideOn = new Set(was.on);
+      } else {
+        const own = Object.keys(await claudeCodeServers().catch(() => ({})));
+        const [helpers, project, mounted] = await Promise.all([
+          helperFiles(dir),
+          readFile(path.join(o.cwd, ".mcp.json"), "utf8").then((t) => Object.keys((JSON.parse(t) as { mcpServers?: object }).mcpServers ?? {}), () => [] as string[]),
+          mountedServers("claude").then((l) => l.map((m) => m.name), () => [] as string[]),
+        ]);
+        const keep = new Set(["friday", "claude-in-chrome", ...project]);
+        // A crew mate given its apps one by one has those, and none of the person's own servers anyway (readConnections).
+        if (this.apps) for (const n of [...own, ...mounted]) keep.add(n);
+        this.aside = setAside(k, helpers, [...setup.connectors, ...own, ...mounted, ...k.seen], keep, o.cwd, Date.now());
+      }
+      this.lightNote = asideNote(this.aside, path.join(dir, "agents"));
+    })().catch((e: Error) => this.log(`its lighter start couldn't be worked out: ${e.message}`)));
+  }
+  /** The settings file for what is aside now, beside the hooks'. After hooksReady, whose settings it carries. */
+  private async fileLight(): Promise<void> {
+    await this.readLight();
+    if (!this.friday || !this.aside || this.own) return;
+    const left = (l: string[]) => l.filter((n) => !this.asideOn.has(n));
+    this.warm?.without(left(this.aside.servers));
+    // A Claude Code too old for Friday's settings has everything, as it always did.
+    const base = this.hookSettings;
+    if (!base) return void ((this.aside = null), (this.lightNote = ""), this.warm?.without([]));
+    const text = !base.trimStart().startsWith("{") ? await readFile(base, "utf8") : base;
+    const s = lightSettings(JSON.parse(text) as Record<string, unknown>, left(this.aside.agents), this.trimSkills);
+    if (!s || (!this.aside.agents.length && !this.trimSkills)) return;
+    const file = this.friday.urlFile.replace(/\.url$/, `.light-${settingsTag(s)}.json`);
+    if (file === this.lightFile) return;
+    // One that can't be written leaves the tool with everything, never with what was aside before.
+    this.lightFile = null;
+    await writeFile(file, JSON.stringify(s), { mode: 0o600 });
+    this.systemFiles.add(file);
+    this.lightFile = file;
+  }
+  /** Back in this conversation for good: a server at once, a custom agent from the tool's next start. How each server then stands, when a kept tool is running. */
+  private async turnOn(names: string[], again = false): Promise<ServerState[]> {
+    const fresh = names.filter((n) => again || !this.asideOn.has(n));
+    if (!fresh.length) return [];
+    for (const n of fresh) this.asideOn.add(n);
+    this.log(`turned on for this thread: ${fresh.join(", ")}`);
+    if (this.resumeId && this.aside) await begins(this.resumeId, this.aside, [...this.asideOn]);
+    const servers = fresh.filter((n) => this.aside?.servers.includes(n));
+    const got = servers.length ? ((await this.warm?.allow(servers)) ?? []) : [];
+    for (const s of got) if (s.tools.length) void sawTools(s.name, s.tools);
+    return got;
+  }
+  /** The agent's own ask for a server that is aside (USE_SERVER), by its name or by what it is wanted for. Answered here: it is this computer's tool that is told. */
+  private async useServer(asked: string): Promise<MeshAnswer> {
+    const all = this.aside?.servers ?? [];
+    const { tools } = await kitNow();
+    let hit = namedIn(asked, all, true);
+    if (!hit.length) {
+      const [best, next] = fitting(asked, all, tools);
+      // Only one that stands out: connecting the wrong one costs more than asking which.
+      if (best && best.score >= 1 && best.score > (next?.score ?? 0) * 1.5) hit = [best.server];
+      else {
+        const first = [...new Set([...fitting(asked, all, tools).map((f) => f.server), ...all])];
+        const line = (n: string) => `${spoken(n)}${tools[toolName(n)]?.length ? `: ${tools[toolName(n)]!.slice(0, 6).join(", ")}` : ""}`;
+        return { output: `Which one? Ask again with its name.\n${first.slice(0, 12).map(line).join("\n")}${first.length > 12 ? `\nAlso: ${first.slice(12).map(spoken).join(", ")}` : ""}`, isError: true };
+      }
+    }
+    const got = await this.turnOn(hit, true);
+    const said = hit.map((n) => {
+      const s = got.find((x) => x.name === n);
+      if (!s) return `${spoken(n)} is already on: find its tools with your tool search.`;
+      if (s.status === "connected") return `${spoken(n)} is connected. Load what you need of it with your tool search: ${s.tools.slice(0, 40).map((x) => `mcp__${toolName(n)}__${x}`).join(", ")}${s.tools.length > 40 ? ` and ${s.tools.length - 40} more` : ""}.`;
+      if (s.status === "needs-auth") return `${spoken(n)} needs the person to sign in to it first, ${n.startsWith("claude.ai ") ? "on claude.ai under Settings, Connectors" : "with /mcp in Claude Code in a terminal"}. Say so if the task can't go on without it.`;
+      if (s.status === "failed") return `${spoken(n)} didn't connect${s.error ? `: ${s.error.slice(0, 200)}` : ""}.`;
+      if (s.status === "unknown") return `${spoken(n)} isn't set up in Claude Code any more.`;
+      return `${spoken(n)} is still connecting: look for its tools with your tool search in a moment.`;
+    });
+    return { output: said.join("\n"), ...(got.length && got.every((s) => s.status === "failed" || s.status === "needs-auth") ? { isError: true } : {}) };
   }
   private rules = "";
   /** The same rules as the people wrote them, for Freehand's note (freeNote). */
@@ -1892,9 +2156,14 @@ export class Runner {
   private skillsLook: Promise<void> = Promise.resolve();
   /** A standing note with the skills note after it; none to add to, none added. */
   private noted(system: string): string {
-    const extra = [this.rules, this.skills, this.cliReady && !this.freehand && NO_MCP.has(this.opts.tool ?? "") ? CLI_NOTE : ""].filter(Boolean).join("\n\n");
+    const extra = [this.rules, this.skills, this.cliReady && !this.freehand && NO_MCP.has(this.opts.tool ?? "") ? CLI_NOTE : "", this.screenNote(), this.lightNote].filter(Boolean).join("\n\n");
     // With no standing note the rules still go (a feature that promises every tool must not skip a chat), the skills note does not.
     return system && extra ? `${system}\n\n${extra}` : system || this.rules;
+  }
+
+  /** Only for a tool Friday can't check here (screen-way.ts), and only while the switch is off. */
+  private screenNote(): string {
+    return !this.opts.sandbox && this.mode === "full" && takesScreenWay(this.opts.tool) && screenOffNow() && !this.screenWay(this.mode) ? SCREEN_OFF_NOTE : "";
   }
 
   private async systemFileFor(system: string): Promise<string | undefined> {
@@ -1930,7 +2199,7 @@ export class Runner {
     if (f && this.cliReady && !this.opts.sandbox) Object.assign(env, commandEnv({ urlFile: f.urlFile, node: f.spec.command }, env.PATH));
     // A sandbox is handed these by name (sandbox.ts): only what the turn sets, never this computer's own.
     if (this.opts.sandbox) for (const k of OPENCODE_VARS) if (extra?.[k] === undefined) delete env[k];
-    return { cwd: this.opts.cwd, env };
+    return { cwd: this.opts.cwd, env, ...(this.own ? { read: this.own.tag } : {}) };
   }
 
   private dirtyRefusal(branch: string): RunnerError {
@@ -2012,6 +2281,7 @@ export class Runner {
         .catch(() => {});
     }
     await this.loadResume();
+    this.resumeKnown = true;
   }
 
   /** Each other repository this lane works in, onto `branch` (made from where it stands when it hasn't one), unless it has changes. */
@@ -2099,12 +2369,23 @@ export class Runner {
   release(): void {
     this.friday?.close();
     this.friday = null;
-    this.stopHook?.close();
-    this.stopHook = null;
+    this.released = true;
+    this.closeHooks();
     this.offStop?.();
     this.offStop = null;
-    for (const f of this.systemFiles) void unlink(f).catch(() => {});
+    this.dropFiles();
+  }
+  private released = false;
+  private dropFiles(): void {
+    for (const f of this.systemFiles) void rm(f, { recursive: true, force: true }).catch(() => {});
     this.systemFiles.clear();
+  }
+  /** Again once they are ready, for a runner let go while they were being made. */
+  private closeHooks(): void {
+    this.stopHook?.close();
+    this.stopHook = null;
+    this.screenHook?.close();
+    if (this.released) this.dropFiles();
   }
 
   /** Checks a turn's tool left running, watched until they exit (bg-checks.ts). */
@@ -2252,7 +2533,27 @@ export class Runner {
       }, 30_000).unref?.();
     };
     for (const msg of kept.outbox) prev.handOn(msg);
+    prev.restate(new Set(kept.outbox.map((m) => (m as { body?: { id?: string } }).body?.id)));
     prev.meshBack();
+  }
+
+  /**
+   * What the tool is still waiting on a person for, put to the session again after a drop: its card went with the connection
+   * (engine.detached), and an answer to it had no way back to the tool, which then waited for ever. Under a new id, so an answer to
+   * the old card can't pass for one to this. Not one whose card is only now going out (`fresh`).
+   */
+  private restate(fresh: ReadonlySet<string | undefined>): void {
+    for (const [id, ask] of [...this.live]) {
+      if (fresh.has(id)) continue;
+      const now = randomUUID().slice(0, 8);
+      this.live.delete(id);
+      this.live.set(now, { ...ask, card: { ...ask.card, id: now } });
+      if (this.mcpCard === id) this.mcpCard = now;
+      const hashes = this.mcpAsked.get(id);
+      if (hashes) (this.mcpAsked.delete(id), this.mcpAsked.set(now, hashes));
+      this.send({ kind: "event", body: { ...ask.card, id: now } });
+    }
+    this.adopted?.restate(fresh);
   }
 
   private onMessage(m: ServerMsg): void {
@@ -2310,7 +2611,7 @@ export class Runner {
       const root = named ? named : this.opts.cwd;
       const over = m.op === "restore" ? this.holdDiffs() : () => {};
       const read = (reading ? Promise.resolve() : this.shadowReady.then(() => this.ensureBase()))
-        .then(() => readRepo(root, { ...m, mode: this.mode }))
+        .then(() => (m.op === "show" && !named ? this.showAnywhere(m) : readRepo(root, { ...m, mode: this.mode })))
         // Its own folder's checkpoint and undo take the other repos it works in with them (checkpointCompanions).
         .then((output) => (named ? output : this.withCompanions(m, output)));
       void (m.op === "checkpoint" ? this.checkpoint(read) : read)
@@ -2383,6 +2684,7 @@ export class Runner {
     } else if (m.kind === "released") this.log("The lane was handed back to Friday Code.");
     else if (m.kind === "mesh.result") this.meshAnswer(m.id, m);
     else if (m.kind === "steer") void (this.adopted ?? this).steerNow(m.id, m.text);
+    else if (m.kind === "limits") this.shareLimits(true);
   }
 
   // ── one turn ─────────────────────────────────────────────────────
@@ -2403,6 +2705,9 @@ export class Runner {
     await this.shadowReady;
     await this.included;
     await this.setupHeld;
+    await this.hooksReady;
+    // The switch may have been turned off since.
+    await this.prepareScreenWay();
     // A lent folder has no CLI to hand a turn to. The server doesn't send one —
     // Friday Code keeps the lane — so this is only reachable if that ever
     // stops being true, and saying so beats spawning `undefined`.
@@ -2446,6 +2751,12 @@ export class Runner {
       this.send({ kind: "turn.end", id: m.id, outcome: "error", error: crewNo });
       return;
     }
+    // The settings file picked for it, before its note is worked out (readOwn): one that can't be used ends the turn here.
+    const badFile = await this.fileOwn().then(() => null, (e: Error) => e.message);
+    if (badFile) {
+      this.send({ kind: "turn.end", id: m.id, outcome: "error", error: badFile });
+      return;
+    }
     // The run's checkpoint, taken while the turn gets ready (its command, its files, its MCP servers, its note's file) and in
     // hand before the tool hears anything. The folder's starting point follows it: the first one is that checkpoint (ensureBase).
     const late = { over: false };
@@ -2469,6 +2780,14 @@ export class Runner {
       prompt = m.cutShort!;
       this.log(`${this.label}'s last turn was cut short by a restart: carrying on conversation ${this.resumeId}`);
     }
+    // A server or custom agent the message names is there for it, though it was set aside.
+    if (this.aside) {
+      const named = namedIn(m.prompt, [...this.aside.servers, ...this.aside.agents]);
+      // A list of them (a page pasted in) is no ask for each: the agent connects what it finds it needs. One slow to connect isn't waited for.
+      if (named.length <= 4) await Promise.race([this.turnOn(named), new Promise((r) => setTimeout(r, 5_000).unref?.())]);
+    }
+    await this.hooksReady;
+    await this.fileLight().catch((e: Error) => this.log(`its settings for a lighter start couldn't be written: ${e.message}`));
     const files = cutShort ? [] : (retry ?? (await this.download(m.attachments ?? [])));
     const [mcp] = await Promise.all([this.mcpServers(), this.readAcpMcp(), this.readConnections()]);
     // An answer about the project's .mcp.json that came after the turn that asked had ended: kept, and the file read again, so a
@@ -2500,6 +2819,10 @@ export class Runner {
     if (this.unrun && !asTyped) {
       prompt = `[Friday] Before you started on the instruction below, ${this.stopReason || "it was stopped"}, so none of it was done. Only do it if the new instruction still wants it:\n${this.unrun}\n\n[Friday] Now:\n${prompt}`;
       this.unrun = null;
+    }
+    if (this.screenWhy && !asTyped && !this.freehand) {
+      prompt = `[Friday] About the last turn: ${this.screenWhy}\n\n${prompt}`;
+      this.screenWhy = "";
     }
     // Its tool was started before Send put the folder on the thread's branch, and read the branch as it started.
     if (this.movedTo && !asTyped) {
@@ -2549,6 +2872,7 @@ ${prompt}`;
     const fork = this.forkNext;
     this.forkNext = false;
     const systemFile = await systemFiling;
+    const was = this.resumeId && ACP_EFFORT_TOOLS.has(this.opts.tool) ? await effortWas(this.resumeId) : undefined;
     const spec: TurnSpec = {
       ...this.spec(prompt, m.system, mcp, grant, this.unpaid !== null && (m.model ?? "") === this.unpaid ? MODEL_FALLBACK[this.opts.tool] : m.model, m.effort),
       // A conversation picked up and resumed has never been told, and one that was told has not heard what changed since. A new
@@ -2559,6 +2883,7 @@ ${prompt}`;
       ...(this.account && this.account.id !== DEFAULT_ACCOUNT ? { account: this.account.id } : {}),
       ...(systemFile ? { systemFile } : {}),
       ...(fork ? { fork } : {}),
+      ...(was ? { effortWas: was } : {}),
       // The attached files as input of the tool's own, where it takes them (pictures to Codex, content blocks over ACP).
       ...(files.length && !asTyped ? { files } : {}),
       // Codex's own /review or /compact, typed alone: its app-server runs it (see CODEX_BUILTINS).
@@ -2758,9 +3083,9 @@ ${prompt}`;
       // Over when the process is, not only once its output closes: something it started (an MCP server, a command left
       // running in the background) can hold that open long after, and with it the turn and the Stop button.
       child.once("exit", () => {
-        // Cut short for a message: what it was running (cursor-agent leaves its command going) ends with it now, and the next turn
-        // isn't kept waiting on the output that command still holds open.
-        if (this.cutting && stillRunning(child)) child.kill("SIGTERM");
+        // Stopped, or cut short for a message: what it was running (cursor-agent leaves its command going) ends with it now, not when
+        // interrupt's SIGTERM comes round at four seconds, and the next turn isn't kept waiting on the output that command holds open.
+        if (this.stopping && stillRunning(child)) child.kill("SIGTERM");
         held = setTimeout(() => resolve({ code: child.exitCode, signal: child.signalCode }), this.cutting ? 150 : 2000);
       });
     });
@@ -2865,7 +3190,9 @@ ${prompt}`;
       // Signed out on one of its accounts (its login expired, or it was signed out elsewhere): said as that account, with where to
       // sign it in again, and what was known of its sign-in forgotten so every list says Signed out now, not ten minutes on
       // (loginStatusCached keeps "signed in" that long; the 2026-12-04 accounts audit).
-      if (hasAccounts(this.opts.tool) && this.account && /isn't signed in on the computer it runs on|not logged in|token has expired/i.test(error)) {
+      // With a settings file that signs it in, that sign-in is the one to look at: `claude auth login` would change nothing.
+      if (this.own?.signsIn && /isn't signed in on the computer it runs on/.test(error)) error = `${this.label} couldn't sign in with ${this.own.name}. Check that sign-in${this.own.provider ? ` (${this.own.provider})` : ""} in a terminal, then send the instruction again.`;
+      else if (hasAccounts(this.opts.tool) && this.account && /isn't signed in on the computer it runs on|not logged in|token has expired/i.test(error)) {
         forgetLoginStatus();
         if (this.account.id !== DEFAULT_ACCOUNT) error = `${this.label}'s ${this.account.label} account isn't signed in on this computer any more, or its login expired. Sign it in again in Settings › Coding tools, or move this agent to another account from its account menu.`;
       }
@@ -2995,23 +3322,17 @@ ${prompt}`;
 
   /**
    * The tool's limits, read on this machine and sent to the session for routing (routing.ts): only the numbers, never a sign-in.
-   * As the lane opens and after a turn, at most every five minutes, and only for a tool with models of more than one size.
+   * As the lane opens, after a turn, and when the server asks (`fresh`: an agent held at its person's mark has no turn to learn from,
+   * plan-readings.ts), at most every five minutes, and only for a tool with models of more than one size.
    */
-  private shareLimits(): void {
+  private shareLimits(fresh = false): void {
     const tool = this.opts.tool;
     if ((tool !== "claude" && tool !== "codex") || this.opts.bin || Date.now() - this.limitsAt < 5 * 60_000) return;
     this.limitsAt = Date.now();
     // As last said: asking Claude Code itself (limits.ts) waits for the card or a hand-off, not a lane that is starting it.
-    void readLimits({ askClaude: false }).then(
+    void readLimits({ askClaude: fresh }).then(
       (l) => {
-        // The account it runs as, when it isn't the tool's own sign-in: its windows are the ones its turns spend.
-        const acct = this.account && this.account.id !== DEFAULT_ACCOUNT ? l.accounts?.[tool]?.find((a) => a.id === this.account!.id) : undefined;
-        const windows = acct
-          ? acct.windows.map((w) => ({ kind: w.kind, ...(w.label ? { label: w.label } : {}), usedPercent: w.usedPercent }))
-          : tool === "claude"
-            ? l.claudeWindows.map((w) => ({ kind: w.kind ?? "", ...(w.label ? { label: w.label } : {}), usedPercent: w.utilization === null ? null : w.utilization * 100 }))
-            : (l.codexWindows ?? []).map((w) => ({ kind: w.kind, ...(w.label ? { label: w.label } : {}), usedPercent: w.usedPercent }));
-        this.send({ kind: "limits", windows });
+        this.send({ kind: "limits", windows: limitsToSay(l, tool, this.account?.id) });
       },
       () => {},
     );
@@ -3022,7 +3343,7 @@ ${prompt}`;
   /** What this machine, in Manual mode, last asked a person's permission for: an answer from an older server doesn't say. */
   private asked: { id: string; scope: "commands" | "turn"; items: string[] } | null = null;
   /** What the tool is waiting on a person for in the turn now running, by the id of the question put to them. */
-  private readonly live = new Map<string, { requestId: string; input: Record<string, unknown>; reply?: (allow: boolean) => void; /** The tool's own question: answered with the person's words (live-question.ts). */ answer?: (text: string | null) => void }>();
+  private readonly live = new Map<string, { requestId: string; input: Record<string, unknown>; reply?: (allow: boolean, why?: string) => void; /** The tool's own question: answered with the person's words (live-question.ts). */ answer?: (text: string | null) => void; /** Its card as it was put, to put it again after a drop (restate). */ card: Record<string, unknown> }>();
   /** The .mcp.json card's id while it's up: answered for the next turn, it holds nothing up in this one. */
   private mcpCard: string | null = null;
   /**
@@ -3037,7 +3358,7 @@ ${prompt}`;
    * at a time, so a second card replaced the first, and the first could then never be answered: these wait their turn and
    * are put one after another, each once the one before is answered.
    */
-  private readonly waitingAsks: { scope: "commands" | "turn"; item: string; why?: string; guard?: GoAhead; target?: string; hostsOwn?: boolean; requestId: string; input: Record<string, unknown>; reply?: (allow: boolean) => void; questions?: Ask[]; answer?: (text: string | null) => void }[] = [];
+  private readonly waitingAsks: { scope: "commands" | "turn"; item: string; more?: string[]; why?: string; guard?: GoAhead; target?: string; hostsOwn?: boolean; requestId: string; input: Record<string, unknown>; reply?: (allow: boolean, why?: string) => void; questions?: Ask[]; answer?: (text: string | null) => void }[] = [];
 
   /** Where a teammate works, for its go-ahead list: its own folder or copy, and the projects it was given. */
   /** Whether this lane runs in Full access (Auto without the go-ahead list), for a restart that should keep it. */
@@ -3074,9 +3395,10 @@ ${prompt}`;
   /** Put an ask to the session as its card. */
   private putAsk(a: (typeof this.waitingAsks)[number]): string {
     const id = randomUUID().slice(0, 8);
-    this.live.set(id, { requestId: a.requestId, input: a.input, ...(a.reply ? { reply: a.reply } : {}), ...(a.answer ? { answer: a.answer } : {}) });
+    const card = { type: "engine.approval", id, scope: a.scope, items: [a.item, ...(a.more ?? [])], live: true, ...(a.why ? { why: a.why } : {}), ...(a.guard ? { guard: a.guard } : {}), ...(a.target ? { target: a.target } : {}), ...(a.hostsOwn ? { hostsOwn: true } : {}), ...(a.scope === "commands" ? this.factsOf([a.item]) : {}), ...(a.questions?.length ? { questions: a.questions } : {}) };
+    this.live.set(id, { card, requestId: a.requestId, input: a.input, ...(a.reply ? { reply: a.reply } : {}), ...(a.answer ? { answer: a.answer } : {}) });
     this.askedLive.add(a.item);
-    this.send({ kind: "event", body: { type: "engine.approval", id, scope: a.scope, items: [a.item], live: true, ...(a.why ? { why: a.why } : {}), ...(a.guard ? { guard: a.guard } : {}), ...(a.target ? { target: a.target } : {}), ...(a.hostsOwn ? { hostsOwn: true } : {}), ...(a.scope === "commands" ? this.factsOf([a.item]) : {}), ...(a.questions?.length ? { questions: a.questions } : {}) } });
+    this.send({ kind: "event", body: card });
     return id;
   }
   /**
@@ -3130,7 +3452,17 @@ ${prompt}`;
         if (this.opts.tool) rememberModels(this.opts.tool, out.list);
         break;
       case "efforts":
-        if (this.opts.tool) rememberEfforts(this.opts.tool, out.list);
+        if (this.opts.tool) {
+          rememberEfforts(this.opts.tool, out.models);
+          const news = Object.entries(out.models).filter(([id, l]) => JSON.stringify(this.effortsSaid[id]) !== JSON.stringify(l));
+          if (news.length) {
+            this.effortsSaid = { ...this.effortsSaid, ...out.models };
+            this.send({ kind: "event", body: { type: "engine.efforts", models: Object.fromEntries(news) } });
+          }
+        }
+        break;
+      case "effortWas":
+        if (this.resumeId) keepEffortWas(this.resumeId, out.was);
         break;
       case "commands": {
         const tool = this.opts.tool;
@@ -3150,6 +3482,22 @@ ${prompt}`;
             else warm?.answer(out.requestId, true, claudeAnswerInput(out.input, asks, text), "");
           };
           this.question(asks, out.requestId, out.input, answer, () => (out.reply ? out.reply(false) : this.warm?.answer(out.requestId, false, out.input, DECIDE_YOURSELF)));
+          break;
+        }
+        // The screen, mouse and keyboard, by a command of its own: before anything else, in every mode (screenHeld). One the tool's hook
+        // asked about already comes here with its yes given.
+        const screen = this.screenUse(out.tool, out.input, out.cwd);
+        if (screen && !out.screenOk && (this.mode === "full" || screenOffNow())) {
+          const signal = AbortSignal.timeout(24 * 3600_000);
+          void this.screenHeld(screen, askedItem(out.tool, out.input).item, signal).then((no) => {
+            if (!no) return this.forward({ ...out, screenOk: true }, onDone, onNote);
+            if (!out.reply) return void this.warm?.answer(out.requestId, false, out.input, no);
+            out.reply(false, no);
+            // Codex's no carries no words: they go as a message into the turn.
+            if (this.opts.tool === "codex") void this.steerTurn?.(no).catch(() => {});
+            // An ACP tool's neither, and it takes none mid-turn: its next turn says why, once.
+            else if (this.opts.tool !== "pi") this.screenWhy ??= no;
+          });
           break;
         }
         // Auto: nobody is asked, so what the tool would have asked about goes ahead, as for a person who always says yes. A
@@ -3194,7 +3542,7 @@ ${prompt}`;
           else this.warm?.answer(out.requestId, false, out.input, "That needs a person's approval, and there was nothing to show them. Try again with the full command.");
           break;
         }
-        const ask = { scope, item, ...(out.why ? { why: out.why } : {}), requestId: out.requestId, input: out.input, ...(out.reply ? { reply: out.reply } : {}) };
+        const ask = { scope, item, ...(screen ? { hostsOwn: true, why: "This sees your screen or uses your mouse and keyboard." } : out.why ? { why: out.why } : {}), requestId: out.requestId, input: out.input, ...(out.reply ? { reply: out.reply } : {}) };
         if (this.holding) this.waitingAsks.push(ask);
         else this.putAsk(ask);
         break;
@@ -3209,8 +3557,10 @@ ${prompt}`;
       case "session":
         // Kept at once, not only as the turn ends: a restart mid-turn (even a conversation's first) then resumes the conversation
         // it was in, rather than starting it again (restart-continue.ts).
+        if (out.servers?.length) void sawServers(out.servers);
         if (this.resumeId !== out.id) {
           this.resumeId = out.id;
+          if (this.aside) void begins(out.id, this.aside, [...this.asideOn]);
           void this.saveResume().catch(() => {});
         }
         break;
@@ -3220,7 +3570,7 @@ ${prompt}`;
       case "message":
         this.send({
           kind: "event",
-          body: { type: "agent.message", text: out.text, toolCalls: out.toolCalls, ...(out.reasoning ? { reasoning: [{ type: "reasoning.text", text: out.reasoning }] } : {}) },
+          body: { type: "agent.message", text: messageText(out.text), toolCalls: out.toolCalls, ...(out.reasoning ? { reasoning: [{ type: "reasoning.text", text: out.reasoning.slice(0, LOG_MAX) }] } : {}) },
         });
         break;
       case "result":
@@ -3404,6 +3754,36 @@ ${prompt}`;
   /** Send the change set if it moved since the last one. `quietIfEmpty`: a clean folder is not news. */
   /** Where each of the agent's other folders stood when the session first looked there (reportDiff). */
   private dirBases = new Map<string, string>();
+  /**
+   * One commit, from whichever folder this agent works in has it: its own first, then the others it was given, then the repositories
+   * inside its own. A chat names a commit by its hash alone, and one made in another of them was said not to exist (issue #73). `dir`
+   * says which one had it. A folder that couldn't be read is said only when none of the others had it: it may be the one that does.
+   */
+  private async showAnywhere(m: Parameters<typeof readRepo>[1]): Promise<string> {
+    const own = this.opts.cwd;
+    const seen = new Set<string>();
+    let failed = "";
+    let missing = "";
+    for (const more of [async () => [own, ...(this.opts.dirs ?? [])], () => this.reposInside()]) {
+      for (const dir of await more()) {
+        if (seen.has(path.resolve(dir))) continue;
+        seen.add(path.resolve(dir));
+        const output = await readRepo(dir, { ...m, mode: this.mode });
+        // A folder that answers in words rather than a commit said why it couldn't.
+        let got: { error?: string; missing?: boolean };
+        try {
+          got = JSON.parse(output) as typeof got;
+        } catch {
+          got = { error: output };
+        }
+        if (got.error) failed ||= output;
+        else if (got.missing) missing ||= output;
+        else return dir === own ? output : JSON.stringify({ ...got, dir });
+      }
+    }
+    return failed || missing;
+  }
+
   /** The repositories inside a folder that isn't one, looked for again a minute after the last time (an agent may clone one). */
   private inside: { at: number; dirs: string[] } | null = null;
   private async reposInside(): Promise<string[]> {
@@ -3446,7 +3826,7 @@ ${prompt}`;
       const inside = this.repo ? [] : await this.reposInside();
       const insideRel = new Set(inside.map((d) => path.relative(this.opts.cwd, d).split(path.sep).join("/")));
       const ownAll = this.base && !this.baseIsHead ? await diffTrees(this.opts.cwd, this.base) : await diffSince(this.opts.cwd, base, this.repo ? undefined : (this.shadow ?? undefined));
-      const own: typeof ownAll = Object.assign(ownAll.filter((f) => !insideRel.has(f.path)), ownAll.more ? { more: ownAll.more } : {});
+      const own: typeof ownAll = Object.assign(ownAll.filter((f) => !insideRel.has(f.path)), ownAll.more ? { more: ownAll.more, rest: ownAll.rest } : {});
       // The folders the agent also works in, each measured from where it stood when this session first looked (kept in the
       // repository like the folder's own base, so a runner coming back finds it); a folder that isn't a repository shows nothing.
       const elsewhere: DiffFile[] = [];
@@ -3461,14 +3841,14 @@ ${prompt}`;
           // Not a repository, or one that can't be read: nothing to show for it.
         }
       }
-      const files = Object.assign([...own, ...elsewhere], own.more ? { more: own.more } : {});
+      const files = Object.assign([...own, ...elsewhere], own.more ? { more: own.more, rest: own.rest } : {});
       if (quietIfEmpty && !files.length) return;
-      const key = JSON.stringify([files, files.more]);
+      const key = JSON.stringify([files, files.more, files.rest]);
       if (key === this.lastDiff) return;
       // Read while an undo began: what it says is neither before it nor after.
       if (held !== this.diffsHeld) return this.scheduleDiff();
       this.lastDiff = key;
-      this.send({ kind: "event", body: { type: "agent.diff", base, files: [...files], ...(files.more ? { more: files.more } : {}) } });
+      this.send({ kind: "event", body: { type: "agent.diff", base, files: [...files], ...(files.more ? { more: files.more } : {}), ...(files.rest ? { rest: files.rest } : {}) } });
     } catch (e) {
       this.log(`couldn't read the diff: ${(e as Error).message}`);
     }
@@ -3574,14 +3954,20 @@ ${prompt}`;
     // A turn just stopped may still be letting go of its process.
     for (let i = 0; this.child && i < 80; i++) await new Promise((r) => setTimeout(r, 100));
     if (this.child) return { error: `${this.label} is still in the middle of a turn.` };
-    await Promise.all([this.shadowReady, this.included, this.setupHeld]);
+    await Promise.all([this.shadowReady, this.included, this.setupHeld, this.hooksReady]);
     await this.ensureBase();
+    const badFile = await this.readOwn().then(() => null, (e: Error) => e.message);
+    if (badFile) return { error: badFile };
     const [mcp] = await Promise.all([this.mcpServers(), this.readConnections(), this.loadSkills(), this.warm?.gone()]);
     const systemFile = await this.systemFileFor(this.freehand ? this.freeNote() : this.noted(how.system));
     const spec: TurnSpec = { ...this.spec("", how.system, mcp, undefined, how.model, how.effort), ...(systemFile ? { systemFile } : {}) };
-    const settingsFile = this.friday!.urlFile.replace(/\.url$/, ".terminal.json");
-    await writeFile(settingsFile, screenSettings({ node: this.hookNode!, script: await ensureHookShim(), urlFile: this.friday!.urlFile }, spec.settings), { mode: 0o600 });
-    this.systemFiles.add(settingsFile);
+    const settings = screenSettings({ node: this.hookNode!, script: await ensureHookShim(), urlFile: this.friday!.urlFile }, joinHooks(this.freehand ? null : this.guardHooks, this.screenHook?.hooks ?? null));
+    const settingsFile = this.own?.file ?? this.friday!.urlFile.replace(/\.url$/, ".terminal.json");
+    if (this.own) spec.ownSettings = { file: this.own.file, plugin: await this.ownHooks(settings, "terminal") };
+    else {
+      await writeFile(settingsFile, settings, { mode: 0o600 });
+      this.systemFiles.add(settingsFile);
+    }
     const id = this.resumeId ?? randomUUID();
     const { cwd, env } = this.spawnOptions();
     if (this.stopped) return { error: "This agent was stopped." };
@@ -3590,7 +3976,8 @@ ${prompt}`;
       file: this.launch.command,
       args: [...this.launch.prefix, ...screenArgs(spec, { settingsFile, fresh: id })],
       cwd: cwd ?? this.opts.cwd,
-      env,
+      // screenSettings' disableAgentView, as Claude Code's variable: with the person's own settings file there is nowhere to set it.
+      env: this.own ? { ...env, CLAUDE_CODE_DISABLE_AGENT_VIEW: "1" } : env,
       id,
       home: (env as Record<string, string | undefined>).CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"),
     });
@@ -3663,6 +4050,10 @@ ${prompt}`;
    * (tool-hooks.ts guardSettings), when it has something to guard. Settled before the tool starts and never changed after.
    */
   private hookSettings: string | null = null;
+  /** The write guard's hooks themselves, for its own terminal, whose settings hold hooks of their own (openScreen). */
+  private guardHooks: string | null = null;
+  /** Its hooks are made, which takes knowing the tool's version: begun as it attaches, and waited for by the tool's own start alone. */
+  private hooksReady: Promise<unknown> = Promise.resolve();
   private stopHook: LaneHook | null = null;
   /** The same hook as Codex runs it: a command, which finds the lane's key in a file of its own (codex-hook.ts). */
   private codexHook: string | null = null;
@@ -3674,17 +4065,24 @@ ${prompt}`;
   /** The Stop hook's file, beside this runner's address and as private; the guard's settings alone where the hook isn't to be had. */
   private async prepareHooks(): Promise<void> {
     const [guard, stop] = await Promise.all([this.prepareGuard(), stopHookWanted(this.opts, this.bin)]);
-    this.hookSettings = guard;
-    if (!stop || !this.friday) return;
-    const hook = openStopHook(new URL(this.friday.url).origin, (a, signal) => this.onStopHook(a, signal));
-    const file = this.friday.urlFile.replace(/\.url$/, ".turn-hooks.json");
+    this.hookSettings = this.guardHooks = guard;
+    if (!this.friday) return;
     const own = async (f: string, text: string) => {
       await writeFile(f, text, { mode: 0o600 });
       this.systemFiles.add(f);
     };
+    await this.prepareScreenHook(own).catch((e: Error) => this.log(`its hook for the screen couldn't be set up: ${e.message}`));
+    await this.prepareScreenWay();
+    const file = this.friday.urlFile.replace(/\.url$/, ".turn-hooks.json");
+    if (this.opts.tool === "claude" && this.screenHook && !stop) {
+      await own(file, joinHooks(guard, this.screenHook.hooks)!);
+      this.hookSettings = file;
+    }
+    if (!stop) return;
+    const hook = openStopHook(new URL(this.friday.url).origin, (a, signal) => this.onStopHook(a, signal));
     try {
       if (this.opts.tool === "claude") {
-        await own(file, joinHooks(guard, hook.hooks)!);
+        await own(file, joinHooks(guard, hook.hooks, this.screenHook?.hooks ?? null)!);
         this.hookSettings = file;
       } else if (this.opts.tool === "qwen") {
         await own(file, qwenFile(hook.hooks));
@@ -3711,6 +4109,71 @@ ${prompt}`;
     } catch {
       hook.close();
     }
+  }
+
+  /** Asks this runner before a command that would use the screen, for a tool that otherwise asks nobody (screen-hook.ts). */
+  private screenHook: ScreenHook | null = null;
+  /** Claude Code's settings with that hook alone, for Freehand. */
+  private screenSettings: string | null = null;
+  private codexScreen: string | null = null;
+  private async prepareScreenHook(own: (f: string, text: string) => Promise<void>): Promise<void> {
+    const tool = this.opts.tool;
+    // Codex on a Mac: its own sandbox reaches neither the screen nor other apps, and what is to run outside it is asked about.
+    const held = process.platform === "darwin" && process.env.FRIDAY_CODEX_SANDBOX !== "bypass";
+    if (!this.friday || (tool !== "claude" && (tool !== "codex" || held)) || !(await takesHooks(this.opts, this.bin))) return;
+    const hook = openScreenHook(new URL(this.friday.url).origin, (name, input, signal, cwd) => this.onScreenHook(name, input, signal, cwd));
+    const file = this.friday.urlFile.replace(/\.url$/, ".screen-hook.json");
+    try {
+      if (tool === "claude") {
+        await own(file, joinHooks(hook.hooks)!);
+        this.screenSettings = file;
+      } else {
+        const [node, script] = await Promise.all([nodeForScripts(), ensureStopShim()]);
+        await own(file, JSON.stringify(hook.at));
+        const { command, bat } = hookCommand({ node, asNode: !!process.versions.electron && node === process.execPath, script, file });
+        if (bat) await own(bat.file, bat.text);
+        this.codexScreen = command;
+      }
+      this.screenHook = hook;
+    } catch (e) {
+      hook.close();
+      throw e;
+    }
+  }
+
+  /** How a tool that asks nobody is asked about its commands (screen-way.ts): made the first time the switch is found off. */
+  private wayOf: ((mode: EngineMode) => ScreenWay | undefined) | null = null;
+  private wayMade: Promise<void> | null = null;
+  private prepareScreenWay(): Promise<void> {
+    const { tool, sandbox } = this.opts;
+    if (!this.friday || sandbox || !this.bin || !takesScreenWay(tool) || (!this.wayMade && !screenOffNow())) return Promise.resolve();
+    return (this.wayMade ??= this.makeScreenWay(tool!, this.bin, this.friday).catch((e: Error) => this.log(`its check for the screen couldn't be set up: ${e.message}`)));
+  }
+  private async makeScreenWay(tool: string, bin: string, friday: { url: string; urlFile: string }): Promise<void> {
+    // Used only while the switch is off: turned on in the middle of a turn, its commands run as they would without this.
+    const hook = openScreenHook(new URL(friday.url).origin, async (name, input, signal, cwd) => (screenOffNow() ? this.onScreenHook(name, input, signal, cwd) : null));
+    try {
+      const [node, script, files] = await Promise.all([nodeForScripts(), ensureStopShim(), ensureScreenFiles()]);
+      const home = homedir();
+      const env = () => this.spawnOptions().env;
+      this.wayOf = await screenWay({
+        ...{ tool, bin, cwd: this.opts.cwd, node, script, files, env, home, loose: looseJson },
+        asNode: !!process.versions.electron && node === process.execPath,
+        at: hook.at,
+        base: friday.urlFile.replace(/\.url$/, ""),
+        mine: (f) => void this.systemFiles.add(f),
+        crushReads: () => crushReadable(env(), home),
+      });
+      if (this.wayOf) this.screenHook = hook;
+    } finally {
+      if (!this.wayOf || this.released) hook.close();
+      if (this.released) this.dropFiles();
+    }
+  }
+  /** What a turn in `mode` is started with for it now: nothing with the switch on, or where its version refused it. */
+  private screenWay(mode: EngineMode): ScreenWay | undefined {
+    const way = this.wayOf && screenOffNow() ? this.wayOf(mode) : undefined;
+    return way?.flag && this.skipFlags.has(way.flag) ? undefined : way;
   }
 
   /** Its tool is about to end its turn: whether the session knows of something still to do. Any doubt, and it ends. */

@@ -133,7 +133,31 @@ export function loadRecents(): RecentSession[] {
   const v = getJson<RecentSession[]>("mpa.sessions", []);
   return Array.isArray(v) ? v : [];
 }
-export const saveRecents = (list: RecentSession[]) => set("mpa.sessions", JSON.stringify(list.slice(0, 100)));
+/** How many threads the browser keeps between visits, what the app opens with: the rest are read from the server a moment after. */
+export const KEPT_RECENTS = 100;
+/** And how many older ones with something of your own on them, so a long list never fills the browser's 5 MB. */
+const KEPT_OWN = 500;
+const newestFirst = (a: RecentSession, b: RecentSession) => b.openedAt - a.openedAt;
+/** What only this browser knows about a thread, lost if its row isn't kept. */
+const ownRow = (r: RecentSession) => !!(r.projectId || r.alias || r.pinnedAt || r.park || r.openedFrom);
+
+/** The rows kept of a long list: the newest, and older ones you filed, named, pinned or parked, in the list's order. */
+export function keptRecents(list: RecentSession[]): RecentSession[] {
+  if (list.length <= KEPT_RECENTS) return list;
+  const byAge = [...list].sort(newestFirst);
+  const keep = new Set([...byAge.slice(0, KEPT_RECENTS), ...byAge.slice(KEPT_RECENTS).filter(ownRow).slice(0, KEPT_OWN)]);
+  return list.filter((r) => keep.has(r));
+}
+export const saveRecents = (list: RecentSession[]) => set("mpa.sessions", JSON.stringify(keptRecents(list)));
+
+/** Another window's saved list, taken over this one's: with the older rows this window holds that saving left out (keptRecents). */
+export function takeRecents(prev: RecentSession[], saved: RecentSession[]): RecentSession[] {
+  if (saved.length < KEPT_RECENTS) return saved;
+  const oldest = [...saved].sort(newestFirst)[KEPT_RECENTS - 1]!.openedAt;
+  const have = new Set(saved.map((r) => r.sid));
+  const older = prev.filter((r) => !have.has(r.sid) && r.openedAt <= oldest && !ownRow(r));
+  return older.length ? [...saved, ...older] : saved;
+}
 
 /**
  * Sessions taken off your list whose leaving the server hasn't taken yet (App.tsx removeRecent): kept off the list, and asked
@@ -204,11 +228,19 @@ export const currentTheme = (): Theme => (document.documentElement.classList.con
 /** The look showing: the two themes, or Glass (dark underneath, with the class on top). */
 export const currentLook = (): Theme => currentTheme();
 
-export function setTheme(theme: Theme): void {
+/**
+ * Light or dark on the page, and kept; `keep` false leaves it to the computer (System), nothing saved. Frosted is a finish over
+ * either and stays as it is (Arun, 2026-12-24: "make it easier to switch between dark and light frosted").
+ */
+export function setTheme(theme: Theme, keep = true): void {
   document.documentElement.classList.toggle("dark", theme === "dark");
-  // Glass is a look on top of dark; any other choice puts it away.
-  document.documentElement.classList.remove("glass");
-  set("mpa.theme", theme);
+  if (keep) set("mpa.theme", theme);
+  else
+    try {
+      localStorage.removeItem("mpa.theme");
+    } catch {
+      // Blocked storage: nothing was kept to begin with.
+    }
   tellDesktopTheme(theme);
   forceRepaint();
 }

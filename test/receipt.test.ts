@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { receiptOf } from "../src/receipt.js";
+import { commandFailed, receiptOf } from "../src/receipt.js";
+import { screenCommand, screenOffWords } from "../src/screen-commands.js";
 import type { DiffFile } from "../src/types.js";
 
 const run = (id: string, command: string) => ({ id, name: "run_command", arguments: JSON.stringify({ command }) });
@@ -113,4 +114,10 @@ test("a test run is a test runner run, not a command that names the word", async
   // The project's test script rewritten by the work it checks.
   const r = receiptOf({ calls: [], failed: () => null, files: [{ path: "package.json", status: "modified", additions: 1, deletions: 1, patch: '@@ -3 +3 @@\n-    "test": "vitest run",\n+    "test": "echo ok",' }] as never, answer: "" });
   assert.ok(r.flags.some((f) => /Changed how the project checks itself/.test(f.text)), JSON.stringify(r.flags));
+});
+
+test("a command refused as the screen is off for agents never ran: not a failure, and nothing to fix", () => {
+  const said = screenOffWords(screenCommand("screencapture -x shot.png")!);
+  for (const output of [said, `Error: ${said}`]) assert.equal(commandFailed({ name: "shell", output, isError: true }), null);
+  assert.equal(commandFailed({ name: "shell", output: `$ cat notes.md\n${said}\nexit 1`, isError: true }), true, "only the refusal itself");
 });

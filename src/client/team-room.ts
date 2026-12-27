@@ -272,14 +272,10 @@ export function nudgedRepeats(events: readonly SessionEvent[]): Set<number> {
   return out;
 }
 
-/**
- * The board's report to its poster ("## s1: Run the tests (done by Rex, approved by Mira)" and each task's report), told from the
- * board's own record up to `seq` (audit CREW-12, 2026-11-04): each task by its title, never its id, done by whoever's lane finished
- * it and checked by whoever's lane reviewed it, by their names now (`nameOf`), as the room names them everywhere else.
- */
-export function boardReportText(text: string, events: readonly SessionEvent[], seq: number, nameOf: (lane: string) => string | undefined): string {
-  type Rec = { title: string; lane?: string; name?: string; blocked?: boolean; review?: { lane: string; name: string; ok: boolean; unclear?: boolean } };
-  const tasks = new Map<string, Rec>();
+type BoardRecord = { title: string; lane?: string; name?: string; blocked?: boolean; review?: { lane: string; name: string; ok: boolean; unclear?: boolean } };
+/** The board's tasks as its own events left them just before `seq`. */
+function boardRecord(events: readonly SessionEvent[], seq: number): Map<string, BoardRecord> {
+  const tasks = new Map<string, BoardRecord>();
   for (const e of events) {
     if (e.seq >= seq) continue;
     const b = e.body;
@@ -294,6 +290,39 @@ export function boardReportText(text: string, events: readonly SessionEvent[], s
       if (t) t.review = { lane: b.lane, name: b.name, ok: b.ok, ...(b.unclear ? { unclear: true } : {}) };
     }
   }
+  return tasks;
+}
+
+/** What the board calls itself where it writes to an agent (agent-mesh.ts). */
+export const BOARD_NAME = "The board";
+/**
+ * Whom a message between agents is from, as the room says it. The board writes in the name of whoever posted it, so its report to
+ * that same agent, and a check it hands it, read as the agent writing to itself ("Nova → Nova reported back", 2026-12-25). They are
+ * from whoever did the work: the ones the report is on, or the one whose work is to be checked. Empty: only the board itself (it is
+ * the reader's own work, or the record doesn't say).
+ */
+export function talkFrom(ev: SessionEvent, events: readonly SessionEvent[]): { lane: string; name: string }[] {
+  const m = ev.body.type === "instruction" ? ev.body.mesh : undefined;
+  if (!m) return [];
+  const to = ev.lane ?? MAIN_LANE;
+  if (m.fromName !== BOARD_NAME || (!m.ofTask && m.fromLane !== to)) return [{ lane: m.fromLane, name: m.fromName }];
+  const ids = m.board ? [m.board] : [...(ev.body as { text: string }).text.matchAll(/^## ([^:\n]+): /gm)].map((x) => x[1]!.trim());
+  const tasks = boardRecord(events, ev.seq);
+  const did = new Map<string, string>();
+  for (const id of ids) {
+    const t = tasks.get(id);
+    if (t?.lane && t.lane !== to) did.set(t.lane, t.name ?? "");
+  }
+  return [...did].map(([lane, name]) => ({ lane, name }));
+}
+
+/**
+ * The board's report to its poster ("## s1: Run the tests (done by Rex, approved by Mira)" and each task's report), told from the
+ * board's own record up to `seq` (audit CREW-12, 2026-11-04): each task by its title, never its id, done by whoever's lane finished
+ * it and checked by whoever's lane reviewed it, by their names now (`nameOf`), as the room names them everywhere else.
+ */
+export function boardReportText(text: string, events: readonly SessionEvent[], seq: number, nameOf: (lane: string) => string | undefined): string {
+  const tasks = boardRecord(events, seq);
   const who = (lane: string | undefined, name: string | undefined) => (lane ? nameOf(lane) : undefined) ?? name ?? "";
   return text.replace(/^## ([^:\n]+): ([^\n]*)$/gm, (line, id: string, rest: string) => {
     const t = tasks.get(id.trim());

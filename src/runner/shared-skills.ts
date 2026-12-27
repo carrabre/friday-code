@@ -94,6 +94,12 @@ export async function pluginSkillDirs(home: string): Promise<string[]> {
 
 /** How many skills a note names, and how much of each one's description, so a machine with hundreds stays a short read. */
 const MAX_SKILLS = 80;
+/**
+ * A bundle with more than this (a plugin's fifty, another tool's synced set; never a folder the person or the project fills) is named
+ * without descriptions: a skill's name says what it is for ("seo-audit"), its SKILL.md the rest. Measured 2026-12-26: they were 8,500 of the
+ * 15,000 characters Codex was handed with every thread, and none had been opened in a month.
+ */
+const MANY = 6;
 
 /**
  * Another coding tool's own built-in skills, which it ships for features only it has: Cursor's (its Canvas, its hooks), Codex's system
@@ -141,6 +147,7 @@ export async function skillsNote(tool: EngineTool, cwd: string, home = homedir()
   // on Windows "~\.agents\skills" mixed both, and Git Bash (Claude Code's shell there) reads only ~/.agents/skills.
   const tail = (rest: string) => rest.split(path.sep).join("/");
   const at = (f: string) => (f === cwd || f.startsWith(cwd + path.sep) ? `.${tail(f.slice(cwd.length))}` : f.startsWith(home + path.sep) ? `~${tail(f.slice(home.length))}` : f);
+  const bundled = (dir: string) => !dir.startsWith(path.resolve(cwd) + path.sep) && /[\\/](plugins|synced)[\\/]/.test(dir);
   const shown = found.slice(0, MAX_SKILLS);
   const byDir = new Map<string, MachineSkill[]>();
   for (const s of shown) {
@@ -148,14 +155,15 @@ export async function skillsNote(tool: EngineTool, cwd: string, home = homedir()
     byDir.set(dir, [...(byDir.get(dir) ?? []), s]);
   }
   return [
-    `Skills on this computer that ${ENGINE_NAMES[tool]} doesn't load by itself: the person's own (~/.agents/skills) and ones downloaded for the other coding tools. Each is a folder holding a SKILL.md (its instructions, and sometimes scripts or references beside it): <folder>/<skill>/SKILL.md. When a task matches one, read its SKILL.md first and follow it.`,
-    ...[...byDir].flatMap(([dir, list]) => [
-      `In ${at(dir)}:`,
-      ...list.map((s) => {
+    `Skills on this computer that ${ENGINE_NAMES[tool]} doesn't load by itself, each a folder with its instructions in <folder>/<skill>/SKILL.md. When a task matches one, read its SKILL.md first and follow it.`,
+    ...[...byDir].flatMap(([dir, list]) => {
+      const named = list.map((s) => {
         const folder = path.basename(path.dirname(s.file));
-        return `- ${s.name}${folder !== s.name ? ` (folder ${folder})` : ""}${s.description ? `: ${clipped(s.description)}` : ""}`;
-      }),
-    ]),
+        return { s, as: `${s.name}${folder !== s.name ? ` (folder ${folder})` : ""}` };
+      });
+      if (list.length > MANY && bundled(dir)) return [`In ${at(dir)}, by name: ${named.map((n) => n.as).join(", ")}.`];
+      return [`In ${at(dir)}:`, ...named.map(({ s, as }) => `- ${as}${s.description ? `: ${clipped(s.description)}` : ""}`)];
+    }),
     // The rest, by the folders they're in, so one past the first eighty can still be found and read.
     ...(found.length > shown.length
       ? [`…and ${found.length - shown.length} more, each a <skill>/SKILL.md in: ${[...new Set(found.slice(MAX_SKILLS).map((s) => at(path.dirname(path.dirname(s.file)))))].join(", ")}.`]

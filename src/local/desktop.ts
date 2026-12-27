@@ -511,6 +511,8 @@ async function begin(): Promise<boolean> {
  * trimmed at the start when one is already over, and cleared from Settings › Storage (runner/storage.ts).
  */
 const CACHE_MB = 256;
+// Linux: the system's own voices (speech-dispatcher), for "Read answers aloud"; without this the page is given none.
+if (process.platform === "linux") app.commandLine.appendSwitch("enable-speech-dispatcher");
 app.commandLine.appendSwitch("disk-cache-size", String(CACHE_MB * 1024 * 1024));
 // Arun's own build opens Chromium's debug port, on this computer only (this file is his window; desktop/main.ts is the hosted app's), so the
 // window's console and DOM can be read while chasing a bug in the real app, like the Mode menu opening and closing over and over (Arun, 2026-12-18). The public edition never has it.

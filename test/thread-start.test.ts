@@ -544,7 +544,8 @@ test("the menu: where a new branch starts, and your branches used lately by thei
   for (let i = 0; i < 60; i++) g(shop, "branch", `friday/filler-${i}`, "main");
   const f = await look(shop);
   assert.ok(f.branches!.length > 60, "no cap");
-  const recents = [thread(shop, "friday/pay-with-a-link-3c4d", { sid: "busy", worktree: true }), { ...thread(shop, "friday/device-research-5e6f", { sid: "idle", title: "Device research" }), openedAt: Date.now() - 1 }];
+  // Both opened after the branches just made, a clear while apart.
+  const recents = [{ ...thread(shop, "friday/pay-with-a-link-3c4d", { sid: "busy", worktree: true }), openedAt: Date.now() + 60_000 }, { ...thread(shop, "friday/device-research-5e6f", { sid: "idle", title: "Device research" }), openedAt: Date.now() + 30_000 }];
   const s = { pick: {} as Pick, facts: f.start!, branches: f.branches!, threads: threadsByBranch(recents, f, (x) => x === "busy") };
   const { from, on: rows } = menuRows(s);
   assert.deepEqual(from.map((r) => [r.label, r.on]), [["main", true]]);

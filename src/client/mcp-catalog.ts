@@ -60,6 +60,8 @@ export interface CatalogEntry {
    * the same machine, and the URL has to be editable for anything else.
    */
   local?: boolean;
+  /** Friday's own (mailbox/service.ts): connected with an app password on this computer, so only the open-source edition has it. */
+  own?: true;
   category: Category;
 }
 
@@ -126,6 +128,26 @@ export const MCP_CATALOG: CatalogEntry[] = [
   },
 
   // ── Email and calendar ─────────────────────────────────────────────
+  {
+    id: "email",
+    name: "Email",
+    mark: "mail",
+    blurb: "Gmail, iCloud, Fastmail, Yahoo and others. Find, read and draft; sending asks you each time.",
+    url: "friday:email",
+    auth: "token",
+    own: true,
+    category: "Email and calendar",
+  },
+  {
+    id: "calendar",
+    name: "Calendar",
+    mark: "calendar",
+    blurb: "Any calendar by its private link, or iCloud and Fastmail. See what's on; adding asks you each time.",
+    url: "friday:calendar",
+    auth: "token",
+    own: true,
+    category: "Email and calendar",
+  },
   {
     id: "gmail",
     logo: "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png",

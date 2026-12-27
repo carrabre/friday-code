@@ -6,6 +6,36 @@ import { Icon } from "./icons.js";
 import { hostApi } from "./local.js";
 import type { Identity } from "./storage.js";
 
+/** What the switch covers, and what it can't promise (docs/screen-access.md has it tool by tool). Never more than the code does. */
+export const screenHelp = (os: string, lock = /mac/i.test(os)) =>
+  [
+    `On: your agents and crew can see the screen and use the mouse and keyboard on ${os}. Each session asks you first unless Full access is on below, and a bar with Stop shows while one does.`,
+    /mac/i.test(os) ? "You can allow just one app, one window or the iOS Simulator." : "",
+    "Off: Friday's screen tool is gone, and the usual commands that take a picture of the screen or press keys are stopped before they run, in every coding tool and at every access level.",
+    "An old version of Cursor, Amp, OpenCode, Kilo, Muse, Goose, Aider or Crush can't be checked in Full access, nor Amp on Windows.",
+    `This is a check, not a lock: a program an agent builds, or a command that hides what it does, can still get past it.${lock ? " To be sure, turn on Lock the screen below." : ""}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+/** What the lock does and what it takes away, on this system (docs/screen-access.md has the rest). */
+export const lockCopy = (os: string): { sub: string; help: string } =>
+  /mac/i.test(os)
+    ? { sub: "macOS keeps every coding tool off your screen, mouse and keyboard. It asks you once for the folders your projects are in.", help: MAC_LOCK }
+    : /win/i.test(os)
+      ? {
+          sub: "Every coding tool starts on a hidden desktop of its own, away from your screen, mouse and keyboard.",
+          help: "Agents, and the project commands they run, can't see or use your desktop. Your files, network, git and sign-ins work as before. In Manual and Plan, Codex asks you before each command. A program that sets out to get past the lock can still do it by starting through another of your programs. An agent already working keeps what it has until your next message.",
+        }
+      : {
+          sub: "Every coding tool starts with no way to reach your screen, mouse and keyboard.",
+          help: "Agents, and the project commands they run, can't connect to your desktop. Your files, network, git and saved sign-ins work as before, and so does a virtual display an agent starts for its tests. sudo doesn't work for them. An agent already working keeps what it has until your next message.",
+        };
+const MAC_LOCK =
+  "Agents, and the project commands they run, get none of the permissions you gave Friday. When macOS asks about \"Friday agents\", allow the folders your projects are in and refuse the screen. An agent already working keeps what it has until your next message. A sign-in or another app may ask you again too.";
+/** Folders are where agents work, not a lock on them. */
+export const FOLDERS_HELP =
+  "Agents start in the folders you give them and are told to stay there, but in Full access most can read and change anything your account can. Codex on Mac and Linux keeps its changes to those folders until it asks to leave its sandbox, which Full access allows.";
+
 /**
  * Computer use on this computer (src/runner/computer.ts; Arun, 2026-11-05: "allowing computer use for the agents and crew too …
  * mac, windows and linux"): one row of Settings › Computer's "This computer" group, off until turned on. Under it, while on, what
@@ -30,6 +60,12 @@ export function ComputerUseRow({ identity, flush = false }: { identity: Identity
     await ask("computerUse.set", { on: true, full });
     setBusy(false);
   };
+  const setLocked = async (locked: boolean) => {
+    setBusy(true);
+    setErr("");
+    await ask("computerUse.set", { on: false, locked });
+    setBusy(false);
+  };
   const set = async (on: boolean) => {
     setBusy(true);
     setErr("");
@@ -46,7 +82,7 @@ export function ComputerUseRow({ identity, flush = false }: { identity: Identity
       className={flush ? undefined : "pl-11"}
       label="Let agents use the screen"
       setting="computer-use"
-      help={`Agents and your crew see the screen and use the mouse and keyboard on ${s.os}, for apps nothing else reaches. Each session asks you first unless you turn on Full access below, and a bar shows while one does, with Stop. Only your own agents, never a teammate's. Otherwise agents work only in the folders you give them.`}
+      help={screenHelp(s.os, s.locked !== null)}
       sub={
         (s.on && s.needs.length > 0) || err ? (
           <>
@@ -85,6 +121,18 @@ export function ComputerUseRow({ identity, flush = false }: { identity: Identity
         <Toggle aria-label="Let agents use the screen without asking" checked={s.full} disabled={busy} onCheckedChange={(full) => void setFull(full)} />
       </SetRow>
     )}
+    {!s.on && s.locked !== null && (
+      <SetRow
+        className={flush ? undefined : "pl-11"}
+        label="Lock the screen"
+        setting="computer-use-lock"
+        help={lockCopy(s.os).help}
+        sub={lockCopy(s.os).sub}
+      >
+        <Toggle aria-label="Lock the screen" checked={s.locked} disabled={busy} onCheckedChange={(locked) => void setLocked(locked)} />
+      </SetRow>
+    )}
+    {flush && <SetRow label="Folders agents work in" setting="folder-limits" help={FOLDERS_HELP} sub="Where agents start, not a lock. What each may do without asking is chosen in the box you start it from." />}
     </>
   );
 }

@@ -256,8 +256,9 @@ async function holderOf(root: string, branch: string): Promise<string | null> {
  * navigate"; the audit's fix 13: the only ending offered was a push that couldn't happen). The folder stays on its branch: main moves
  * forward to it when main hasn't moved, else the merge is made in a short-lived worktree of main, so nothing checked out changes
  * under the agents. A clash stops it with main as it was, the clashing files named.
+ * `expect`: only while the branch is at this very commit, and that commit is what goes in.
  */
-export async function mergeOf(cwd: string): Promise<{ merged: true; into: string; branch: string; output: string } | { error: string; clashed?: string[] }> {
+export async function mergeOf(cwd: string, expect?: string): Promise<{ merged: true; into: string; branch: string; output: string } | { error: string; clashed?: string[] }> {
   const root = await toplevel(cwd);
   const st = await statusOf(root);
   if (st.staged.length || st.unstaged.length || st.conflicted.length) return { error: "Commit the changes first, then merge." };
@@ -265,7 +266,13 @@ export async function mergeOf(cwd: string): Promise<{ merged: true; into: string
   const into = await trunkOf(root);
   if (!into) return { error: "There's no main or master branch here to merge into." };
   if (!branch || branch === "HEAD" || branch === into) return { error: `This folder is on ${into} already.` };
-  const ahead = Number((await must(root, ["rev-list", "--count", `${into}..${branch}`])).trim()) || 0;
+  if (expect !== undefined) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(expect)) return { error: "The commit to merge isn't a whole one, so nothing was merged." };
+    if ((await must(root, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim() !== expect) return { error: `${branch} has moved on from the commit that was looked at, so it wasn't merged.` };
+  }
+  // Named by its commit from here on when one is asked for: a branch can move while git works.
+  const what = expect ?? branch;
+  const ahead = Number((await must(root, ["rev-list", "--count", `${into}..${what}`])).trim()) || 0;
   if (!ahead) return { error: `${into} has everything on ${branch} already.` };
   // main is checked out in a folder of its own (the usual shape: the project on main, the agent in its own copy on a branch): git
   // moves no branch another folder holds, so the merge is made there, where main is. Every press failed on "cannot force update the
@@ -275,8 +282,8 @@ export async function mergeOf(cwd: string): Promise<{ merged: true; into: string
     const dirty = (await run(held, ["status", "--porcelain", "--untracked-files=no"])).out.trim();
     if (dirty) return { error: `${into} is open in ${held} with uncommitted changes. Commit or stash them there, then merge.` };
     const who = (await run(held, ["config", "user.email"])).out.trim() ? [] : ["-c", "user.name=Friday", "-c", "user.email=friday@localhost"];
-    const forward = (await run(root, ["merge-base", "--is-ancestor", into, branch])).code === 0;
-    const m = await run(held, forward ? ["merge", "--ff-only", branch] : [...who, "merge", "--no-ff", "--no-edit", "-m", `Merge ${branch} into ${into}`, branch], {}, 300_000);
+    const forward = (await run(root, ["merge-base", "--is-ancestor", into, what])).code === 0;
+    const m = await run(held, forward ? ["merge", "--ff-only", what] : [...who, "merge", "--no-ff", "--no-edit", "-m", `Merge ${branch} into ${into}`, what], {}, 300_000);
     if (m.code !== 0) {
       const clashed = (await run(held, ["diff", "--name-only", "--diff-filter=U"])).out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       if (!forward) await run(held, ["merge", "--abort"]);
@@ -286,8 +293,8 @@ export async function mergeOf(cwd: string): Promise<{ merged: true; into: string
     return { merged: true, into, branch, output: forward ? `${into} moved forward to ${branch} (${ahead} commit${ahead === 1 ? "" : "s"}).` : `Merged ${branch} into ${into}.` };
   }
   // main hasn't moved since the branch left it: main simply moves forward to it.
-  if ((await run(root, ["merge-base", "--is-ancestor", into, branch])).code === 0) {
-    const ff = await run(root, ["branch", "-f", into, branch]);
+  if ((await run(root, ["merge-base", "--is-ancestor", into, what])).code === 0) {
+    const ff = await run(root, ["branch", "-f", into, what]);
     if (ff.code !== 0) return { error: lastLines(ff.out) || `Couldn't move ${into}.` };
     return { merged: true, into, branch, output: `${into} moved forward to ${branch} (${ahead} commit${ahead === 1 ? "" : "s"}).` };
   }
@@ -297,7 +304,7 @@ export async function mergeOf(cwd: string): Promise<{ merged: true; into: string
   if (add.code !== 0) return { error: lastLines(add.out) || `Couldn't open ${into} to merge into.` };
   try {
     const who = (await run(root, ["config", "user.email"])).out.trim() ? [] : ["-c", "user.name=Friday", "-c", "user.email=friday@localhost"];
-    const m = await run(tmp, [...who, "merge", "--no-ff", "--no-edit", "-m", `Merge ${branch} into ${into}`, branch], {}, 300_000);
+    const m = await run(tmp, [...who, "merge", "--no-ff", "--no-edit", "-m", `Merge ${branch} into ${into}`, what], {}, 300_000);
     if (m.code !== 0) {
       const clashed = (await run(tmp, ["diff", "--name-only", "--diff-filter=U"])).out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       await run(tmp, ["merge", "--abort"]);

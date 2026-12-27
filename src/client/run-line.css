@@ -39,6 +39,7 @@
 .feed-ask { max-width: 620px; margin: 6px 0 10px; padding-left: 44px; }
 .feed-ask-who { display: flex; align-items: center; gap: 8px; margin: 0 0 8px -32px; color: var(--ink-3); font-size: 13px; line-height: 20px; }
 .feed-ask-who b { color: var(--ink); font-weight: 600; }
+.feed-ask-off { margin-left: auto; }
 .feed-ask-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--card-2); }
 @media (max-width: 640px) { .feed-ask { padding-left: 0; } .feed-ask-who { margin-left: 0; } }
 /* The group's clip had no room at its sides, so each card's ring was shaved off at both ends (Arun, 2026-11-27: "these are being

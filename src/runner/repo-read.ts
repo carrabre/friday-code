@@ -13,6 +13,10 @@ import { withFridayTrailer } from "../coauthor.js";
 import { applyPatch, baseCopy, toplevel, treeOf, branchesOf, checkpoint, commitAll, compareOf, diffTrees, discardFiles, gitDiffOf, logOf, prDetailJson, prFailures, prFeedback, prStatusJson, publish, pullOf, renameBranchOf, remoteOf, restore, showOf, stageFiles, switchTo, unstageFiles, dropBaseCopy } from "./git.js";
 import { templatedBody } from "./pr-template-read.js";
 import { protectedInPush } from "./eng.js";
+import { spawnApart } from "./apart.js";
+import { screenOffWords } from "../screen-commands.js";
+import { screenUseIn } from "./screen-scripts.js";
+import { screenOffNow } from "./screen-setting.js";
 import { logOut } from "./eng-log.js";
 import { abortOf, commitFailure, commitStaged, continueOf, fetchOf, flowStatusOf, GitFlowError, pushOf, mergeOf, syncOf } from "./git-flow.js";
 
@@ -220,6 +224,8 @@ export async function readRepo(root: string, req: RepoRequest): Promise<string> 
   if (req.op === "bgstart" || req.op === "bgread" || req.op === "bgstop") {
     // Commands that outlive their request are for the person's own machine. Friday's server is shared, and a process left running on it is nobody's to hand out.
     if (req.isolate) return JSON.stringify({ error: "Background commands aren't started on Friday's server. Connect a machine to this session to run them there." });
+    const refused = req.op === "bgstart" ? screenRefused(base, req.command ?? "") : null;
+    if (refused) return JSON.stringify({ error: refused });
     try {
       if (req.op === "bgstart") return JSON.stringify({ background: await startBackground(base, req.command ?? "") });
       const info = req.op === "bgread" ? readBackground(base, req.query ?? "", req.offset || 80) : await stopBackground(base, req.query ?? "");
@@ -242,7 +248,9 @@ export async function readRepo(root: string, req: RepoRequest): Promise<string> 
       if (req.op === "log") return JSON.stringify({ commits: await logOf(base, req.limit ?? 30, req.path || undefined) });
       if (req.op === "show" || req.op === "gitdiff") {
         const files = req.op === "show" ? await showOf(base, req.ref ?? "") : await gitDiffOf(base, !!req.staged, req.path || undefined);
-        return JSON.stringify({ files: [...files], ...(files.more ? { more: files.more } : {}) });
+        // A commit this folder doesn't have is an answer, not a failure: whoever asked may look in another (runner.ts showAnywhere).
+        if (!files) return JSON.stringify({ files: [], missing: true });
+        return JSON.stringify({ files: [...files], ...(files.more ? { more: files.more } : {}), ...(files.rest ? { rest: files.rest } : {}) });
       }
       if (req.op === "compare") return JSON.stringify(await compareOf(base, req.ref ?? ""));
       if (req.op === "stage") return JSON.stringify(await stageFiles(base, req.paths ?? []));
@@ -268,7 +276,7 @@ export async function readRepo(root: string, req: RepoRequest): Promise<string> 
   // Merge into main, with no remote to push to (fix 13): the folder stays on its branch.
   if (req.op === "merge") {
     try {
-      return JSON.stringify(await mergeOf(base));
+      return JSON.stringify(await mergeOf(base, req.expect));
     } catch (e) {
       return JSON.stringify(flowError(e as Error));
     }
@@ -658,6 +666,12 @@ process.once("exit", () => {
   for (const c of live) if (process.platform !== "win32" || c.exitCode === null) killTree(c, "SIGKILL");
 });
 
+/** Friday's own agent held to "Let agents use the screen" as the coding tools are: why this command may not run, or null. */
+function screenRefused(base: string, command: string): string | null {
+  const use = screenOffNow() ? screenUseIn(base, "Bash", { command }) : null;
+  return use && screenOffWords(use);
+}
+
 /**
  * Run a command in the folder, and say what happened.
  *
@@ -676,11 +690,13 @@ process.once("exit", () => {
  */
 async function shell(base: string, command: string, isolate = false, timeoutSec?: number): Promise<string> {
   if (!command.trim()) return "Give a command to run.";
+  const refused = isolate ? null : screenRefused(base, command);
+  if (refused) return refused;
   // Friday's own server keeps the plain two minutes, whatever is asked.
   const secs = isolate ? SHELL_SECONDS : shellSeconds(timeoutSec);
   const { bin, args } = shellLine(command);
   return new Promise((resolve) => {
-    const child = spawn(bin, args, {
+    const child = spawnApart(bin, args, {
       cwd: base,
       windowsHide: true,
       // Its own process group, so the time limit stops what it started too.

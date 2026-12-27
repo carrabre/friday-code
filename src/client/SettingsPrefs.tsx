@@ -81,16 +81,16 @@ function useLook() {
 
 type Look = ThemeChoice | "frosted";
 /**
- * System, Light, Dark or Frosted (Arun, 2026-11-16: Frosted "like a theme instead of a toggle"): the system's light or dark,
- * frosted. With a colour theme on none is pressed; picking one goes back to Friday's own colours.
+ * System, Light, Dark or Frosted (Arun, 2026-11-16: Frosted "like a theme instead of a toggle"): whichever light or dark was on,
+ * frosted, and a row of its own under this to change it (FrostedRow). With a colour theme on none is pressed; picking one goes
+ * back to Friday's own colours.
  */
 export function ThemeControl() {
   const { theme, custom, glass } = useLook();
   const value: Look | "custom" = custom ? "custom" : glass ? "frosted" : theme;
   const pick = (v: Look) => {
-    const base = v === "frosted" ? "system" : v;
     applyTheme(null);
-    chooseTheme(base);
+    if (v !== "frosted") chooseTheme(v);
     chooseGlass(v === "frosted");
   };
   return (
@@ -105,6 +105,26 @@ export function ThemeControl() {
         ["frosted", "Frosted"],
       ]}
     />
+  );
+}
+
+/** Frosted, in light or in dark (Arun, 2026-12-24: "make it easier to switch between dark and light frosted"): there while it is on. */
+export function FrostedRow() {
+  const { theme, custom, glass } = useLook();
+  if (!glass || custom || document.documentElement.classList.contains("backdrop")) return null;
+  return (
+    <SetRow label="Frosted in" setting="frosted-in">
+      <Choice<ThemeChoice>
+        label="Frosted in"
+        value={theme}
+        onChange={chooseTheme}
+        options={[
+          ["system", "System"],
+          ["light", "Light"],
+          ["dark", "Dark"],
+        ]}
+      />
+    </SetRow>
   );
 }
 

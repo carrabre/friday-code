@@ -153,11 +153,8 @@ async function main() {
     }
   });
 
-  // BUG (chaos 2026-12-14): an instruction the server said yes to (200 with its seq) lives only in memory until the next save,
-  // up to two seconds later (kv.ts localKV saveMs 2000, start.ts:279). A crash, a force quit or a power cut in that window loses
-  // it although the person saw it sent. Expected: an acknowledged event is appended to its log file before the yes, or at least
-  // within a few hundred ms.
-  test("killed (SIGKILL) right after the server said yes to a message: the message is there after the restart", { todo: "BUG: acknowledged events are only in memory for up to 2 s (src/local/kv.ts saveMs, src/local/start.ts:279); a crash in that window loses them" }, async () => {
+  // The yes waits for the disk (app.ts onDisk): a crash, a force quit or a kill right after it loses nothing the person saw sent.
+  test("killed (SIGKILL) right after the server said yes to a message: the message is there after the restart", async () => {
     const home = freshHome();
     const first = await child(home);
     const s = await newSession(first.url, "Killed at once");
@@ -359,25 +356,31 @@ async function main() {
     }
   });
 
-  // BUG (chaos 2026-12-14): takeLock (src/local/start.ts:113) believes a running Friday's lock only while
-  // |held.boot − bootedAt()| < 120 s, and bootedAt() is Date.now() − os.uptime(). The wall clock moving more than two minutes after
-  // the lock was written (NTP after a sleep, a person setting the time, a VM resumed) makes bootedAt() move with it where uptime
-  // doesn't (Linux, Windows), so the live Friday's lock reads as one from before a restart and is taken over: two Fridays writing
-  // one data folder, the thing the lock exists to stop. Expected: a lock whose pid is alive and whose process is a Friday is held
-  // whatever the clock says (compare the boot only when the pid is dead or not ours, or keep a monotonic boot id).
-  test("a second start whose wall clock moved 5 minutes since the first Friday took the lock still finds the folder taken", { todo: "BUG: takeLock treats a live Friday's lock as stale when the wall clock moved > 120 s (src/local/start.ts:113 bootedAt uses Date.now)" }, async (t) => {
+  // The clock moving (set by hand, by the network after a sleep, a virtual machine resumed) moves "when this computer started" too, and
+  // a live Friday's lock read as one from before a restart: two Fridays writing one folder. The boot's own id settles it (bootId).
+  test("a second start whose wall clock moved 5 minutes since the first Friday took the lock still finds the folder taken", async (t) => {
     const home = freshHome();
     mkdirSync(home, { recursive: true });
     // Another process, alive the whole test: the first Friday as far as the lock can tell.
     const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
     children.push(holder);
     t.after(() => void holder.kill("SIGKILL"));
-    const { uptime } = await import("node:os");
-    writeFileSync(path.join(home, "friday.lock"), JSON.stringify({ pid: holder.pid, boot: Math.round(Date.now() / 1000 - uptime()), at: Date.now() }));
+    // The lock as takeLock writes it, with the other process as its holder.
+    const file = path.join(home, "friday.lock");
+    const release = await takeLock(home);
+    const written = JSON.parse(readFileSync(file, "utf8")) as { boot: number; id?: string };
+    release();
+    const hold = (over: object = {}) => writeFileSync(file, JSON.stringify({ ...written, pid: holder.pid, ...over }));
+    hold();
     const realNow = Date.now;
     Date.now = () => realNow() + 5 * 60_000;
     try {
       await assert.rejects(takeLock(home), (e: unknown) => e instanceof FridayAlreadyOpen && e.pid === holder.pid);
+      // One from before a restart, its number since given to another program: taken over, whatever the clock says.
+      if (written.id) {
+        hold({ id: "another-start" });
+        (await takeLock(home))();
+      }
     } finally {
       Date.now = realNow;
     }
@@ -401,7 +404,7 @@ async function main() {
       const t1 = performance.now();
       const mine = await call<{ sessions: { sid: string; invite: string; title?: string }[] }>(f.url, "/api/sessions/mine");
       const listMs = performance.now() - t1;
-      // The list holds the 100 newest (store.ts mine(limit = 100)); the rest are the todo below.
+      // The first page holds the 100 newest (store.ts minePage); the rest are asked for after it (the test below).
       assert.equal(mine.sessions.length, 100, "the hundred newest threads are on the list");
       assert.ok(listMs < 10_000, `the list in ${Math.round(listMs)} ms`);
 
@@ -432,19 +435,23 @@ async function main() {
       await f.close();
     }
   });
-  // BUG (chaos 2026-12-14): GET /api/sessions/mine (src/app.ts:13189) lists store.mine(me.id), which stops at the 100 newest
-  // (src/session/store.ts:758 limit = 100) and says nothing of the rest: no cursor, no count, and the page (App.tsx:429) asks for
-  // no more. With 200 threads the older 100 are on no list, though their logs are all there. Expected: every thread reachable
-  // (a `before`/cursor page, or a total and a "more" the sidebar can ask for).
-  test("200 threads: every one can be reached from the thread list, not only the 100 newest", { todo: "BUG: /api/sessions/mine stops at 100 with no way to page (src/session/store.ts:758, src/app.ts:13189)" , timeout: 120_000 }, async () => {
+
+  test("200 threads: every one can be reached from the thread list, not only the 100 newest", { timeout: 120_000 }, async () => {
     const { synthHome } = await import("./synth-home.js");
     const home = freshHome();
     synthHome(home, { sessions: 200, mb: 4, bigEvents: 500, bigMb: 1 });
     const f = await start(home);
     try {
-      const mine = await call<{ sessions: { sid: string }[]; more?: unknown; total?: number; next?: unknown }>(f.url, "/api/sessions/mine");
-      const reachable = mine.sessions.length === 200 || mine.more !== undefined || mine.next !== undefined || mine.total === 200;
-      assert.ok(reachable, `listed ${mine.sessions.length} of 200, with no way to ask for the rest`);
+      const seen: string[] = [];
+      let more: string | undefined;
+      let pages = 0;
+      do {
+        const r = await call<{ sessions: { sid: string }[]; more?: string }>(f.url, `/api/sessions/mine${more ? `?before=${encodeURIComponent(more)}` : ""}`);
+        seen.push(...r.sessions.map((x) => x.sid));
+        more = r.more;
+        assert.ok(++pages <= 5, "the pages end");
+      } while (more);
+      assert.deepEqual(seen, Array.from({ length: 200 }, (_, i) => `synth-${String(i).padStart(4, "0")}`), "all 200, newest first, none missing or repeated");
     } finally {
       await f.close();
     }

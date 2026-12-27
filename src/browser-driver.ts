@@ -6,7 +6,8 @@
  * The page is drawn by the desktop app, which registers the driver (local/desktop-browser.ts); without it (Friday in a terminal,
  * the hosted product) the tool isn't offered.
  */
-import { askSignIn, personAway, screenGate, type HandOverKind } from "./browser-screen.js";
+import { askSignIn, personAway, screenGate, screensIn, type HandOverKind } from "./browser-screen.js";
+import { loginFor, loginHost, loginUsed, type Login, type SignInEnd } from "./browser-logins.js";
 import { testPage } from "./test-page.js";
 import { MAIN_LANE } from "./types.js";
 
@@ -45,6 +46,8 @@ export interface BrowserDriver {
   wedged?(sid: string, lane: string): void;
   /** Where the agent's page is now, for the word a crew mate gets when the person hands its page back (browser-screen.ts handBack). */
   where?(sid: string, lane: string): { url: string; title?: string } | null;
+  /** Signs the agent's page in with the person's login, on `host` only (browser-logins.ts signInOn). */
+  signIn?(sid: string, lane: string, host: string, login: Login): Promise<SignInEnd>;
 }
 
 let driver: BrowserDriver | null = null;
@@ -135,7 +138,7 @@ export async function browserCall(sid: string, args: Record<string, unknown>, si
   // A crew mate's page held by the person (paused, or taken over), or a sign-in waiting on them: answered here (browser-screen.ts).
   const gate = await screenGate(sid, lane, ask.action, signal);
   if (gate.answer) return gate.answer;
-  const said = async (r: BrowserAnswer): Promise<BrowserAnswer> => (r.signIn ? askSignIn(sid, lane, r.signIn, Date.now(), r.signInKind ?? "signin", await personAway()) : gate.prefix && !r.isError ? { ...r, output: `${gate.prefix}\n\n${r.output}` } : r);
+  const said = async (r: BrowserAnswer): Promise<BrowserAnswer> => (r.signIn ? await savedOrAsk(d, sid, lane, r.signIn, r.signInKind ?? "signin") : gate.prefix && !r.isError ? { ...r, output: `${gate.prefix}\n\n${r.output}` } : r);
   const key = browserKey(sid, lane);
   const mine = (lines.get(key) ?? Promise.resolve()).then(() => actInTime(d, sid, lane, ask, signal, deadlines[ask.action] ?? deadlines.other)).then(said);
   const tail = mine.catch(() => {});
@@ -145,6 +148,36 @@ export async function browserCall(sid: string, args: Record<string, unknown>, si
   // Stopped while waiting its turn behind another action: said at once, not after the one before it ends.
   if (signal.aborted) return stoppedFor(signal);
   return Promise.race([mine, new Promise<BrowserAnswer>((resolve) => signal.addEventListener("abort", () => resolve(stoppedFor(signal)), { once: true }))]);
+}
+
+/**
+ * A step that needs the person signed in: with a login they had Friday remember for that site, signed in now and the mate told to
+ * read on; else asked of them, with the card. One that doesn't get in is set aside (loginUsed), never tried over and over.
+ */
+async function savedOrAsk(d: BrowserDriver, sid: string, lane: string, url: string, kind: HandOverKind): Promise<BrowserAnswer> {
+  const host = kind === "signin" ? loginHost(url) : null;
+  const login = host && d.signIn ? loginFor(host) : null;
+  let said = "";
+  if (host && login) {
+    const r = await d.signIn!(sid, lane, host, login).catch((): SignInEnd => ({ end: "none" }));
+    if (r.end === "in") {
+      loginUsed(host, true);
+      const at = d.where?.(sid, lane);
+      return { output: `Friday signed in to ${host} with the login the person saved for it${at ? `, and the page is now ${at.url}` : ""}. Your last step wasn't done, since the page has changed: read it and carry on.` };
+    }
+    if (r.end === "still") {
+      loginUsed(host, false);
+      said = "The saved sign-in didn't work this time. Type it again, or take over.";
+    }
+    if (r.end === "more") {
+      loginUsed(host, true);
+      kind = r.kind;
+    }
+  }
+  const asked = askSignIn(sid, lane, url, Date.now(), kind, await personAway());
+  const ask = said ? screensIn(sid)[lane]?.signin : undefined;
+  if (ask) ask.said = said;
+  return asked;
 }
 
 /** One action, given `ms`: past that the agent hears so, and the driver puts its page right (wedged). */

@@ -4,6 +4,7 @@ import { laterRoutes, type LaterDeps } from "./routes/later.js";
 import { idleCompactRoutes } from "./routes/idle-compact.js";
 import { sideChatRoutes } from "./routes/side-chat.js";
 import { talkRoutes } from "./routes/talk.js";
+import { mateVoiceRoutes } from "./routes/mate-voice.js";
 import { brainRoutes, type BrainDeps } from "./routes/brain.js";
 import { crossSite, json, JSON_MAX, readBody, readJson, str } from "./http-util.js";
 import { coauthorFile, coauthorOn, forgetCoauthor, FRIDAY_COAUTHOR } from "./coauthor.js";
@@ -17,9 +18,9 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { fetchPreview, reachableAt, PREVIEW_FETCH_MS, previewHeadersFrom, previewLocation, previewEnded, previewOptions, previewStatus, previewTrouble, previewStatusLive, startPreview, stopPreview } from "./runner/preview.js";
 import { closeSaying, heartbeat } from "./heartbeat.js";
-import { PHONE_PAGE, phoneLog, phonePage } from "./phone-log.js";
+import { PHONE_PAGE, phoneFeed, phoneLog, phonePage } from "./phone-log.js";
 import { DEFAULT_DONE_EVERY, DoneBatch, PhonePush, relayFromEnv, type PushTarget } from "./local/phone-push.js";
-import { lightDiffs, lightener } from "./session/patches.js";
+import { lightDiffs, lightener, lightFiles } from "./session/patches.js";
 import { EARLIER_PIECE, slowly } from "./slow.js";
 import { packJson, shellFor, shellRoute, withVary, type ShellRoute } from "./fast-load.js";
 import { APP_FRAME_PATH, appCsp, appFrameCsp, FRAME_CSP, FRAME_PAGE, FRAME_PATH } from "./page-csp.js";
@@ -45,7 +46,7 @@ import { crewTeach, type CrewTeach } from "./crew-teach.js";
 import { bindRuleAcceptor, crewSuggestions, LOCKED_FOR_RULES, SUGGEST_NOTE, type CrewSuggestions } from "./mate-suggestions.js";
 import { knowledgeDirs } from "./mate-knowledge.js";
 import { ensureBaseline as ensureMemoryBaseline, recordChange as keepMemoryChange } from "./mate-memory.js";
-import { dueHeld, heldKey, mergeHeld, schedule, wakeUrgent, type CrewWork, type Held } from "./plan-scheduler.js";
+import { againHeld, dueHeld, heldKey, mergeHeld, schedule, wakeUrgent, type CrewWork, type Held } from "./plan-scheduler.js";
 import { dayBrief, dayOf, dayTranscript, epochOf, homeKeep, laneDay, linesAdded, mergeMemory, parseRollover, plainSummary, rolloverAsk, rolloverDue, type RollRecord } from "./mate-rollover.js";
 import { mcpPrivateAllowed } from "./private-net.js";
 import { publicFetch } from "./agent/fetch-url.js";
@@ -61,6 +62,7 @@ import { readRepo as readFolder } from "./runner/repo-read.js";
 import { cleanFolders, readFolders } from "./crew-folders.js";
 import { crewFileAt } from "./crew-files.js";
 import { spendOf } from "./spend.js";
+import { StartRoom } from "./start-room.js";
 import { withCost } from "./usage-cost.js";
 import { roomBrief } from "./room-brief.js";
 import { checkedIn, claimOf, claimWords, commandFor, type ClaimKind } from "./claims.js";
@@ -75,19 +77,26 @@ import { callConnectionTool, connectionTools, connectionToolList } from "./conne
 import { doneLine, overnightSince, timelineRow, type HeldLike, type Timeline } from "./crew-timeline.js";
 import { appItems, backOff, linearWithKey, lookOnce, presetArgs, presetTool, sigOf, type LookDeps, type WakeSeen } from "./mate-wakes.js";
 import { itemsFrom, libraryOf, withPin, type LibraryItem } from "./mate-library.js";
-import { crewInitiative, INITIATIVE_NOTE, NEW_STATE as INITIATIVE_NEW, type CrewInitiative, type Inputs as InitiativeInputs, type State as InitiativeState } from "./mate-initiative.js";
+import { crewFacts, crewFactsNote } from "./crew-facts.js";
+import { againNote, askedAgain, askWords, firstNote, REPEAT_WINDOW_MS } from "./mate-first.js";
+import { crewInitiative, INITIATIVE_NOTE, NEW_STATE as INITIATIVE_NEW, type CrewInitiative, crewLines, soonOf, type Inputs as InitiativeInputs, type State as InitiativeState } from "./mate-initiative.js";
 import { cleanInitiative, initiativeOf } from "./mate-initiative-words.js";
 import { readStore as readConnections } from "./runner/connections.js";
 import { startToolUpdates } from "./runner/tool-updates.js";
 import { ComputerAdds, joinCommand, sshHostsFrom } from "./local/add-computer.js";
 import { machinesTool } from "./local/machines.js";
+import { openMailbox } from "./mailbox/index.js";
+import { appsOnLane, outgoingTools } from "./mailbox/outgoing.js";
+import { mailboxRoutes } from "./mailbox/routes.js";
 import { copyIncluded, githubSlug, publish, statusOf as gitStatusOf, unpushedOf, worktreeChange } from "./runner/git.js";
 import { git as gitIn } from "./runner/git-exec.js";
+import { saidThisTurn } from "./said-this-turn.js";
 import { ThreadCombine, togetherBranch, workIn, type CombineThread } from "./thread-combine.js";
 import type { GroupWatch } from "./group-run.js";
 import { groupWatch } from "./group-wire.js";
 import { agreementCheckAllowed, agreementsOf } from "./agreements.js";
 import { groupOf } from "./groups.js";
+import { broughtIn, shownWork, type ShownWork } from "./proof-work.js";
 import { groupRoutes } from "./routes/group.js";
 import { workspaceRoute } from "./routes/workspace.js";
 import { cloneNeedsSignIn, GH_SIGNIN_LINE, type SignInWaits, waitGithubThere, waitSignedIn } from "./thread-signin.js";
@@ -103,7 +112,7 @@ import { setupStack, stackFor } from "./runner/stack.js";
 import { folderOwnDb } from "./runner/environment.js";
 import { recentReposCached } from "./runner/workspace.js";
 import { overlapsAcross, plannedOverlapsFor } from "./collisions.js";
-import { EFFORT_LEVELS, ENGINE_MODELS, ENGINE_NAMES, engineName, ENGINE_TOOLS, isEngineEffort, MAIN_LANE, toolList, type EngineMode, type EngineTool, type IssueRef, type Role, SESSION_GONE } from "./types.js";
+import { takesEffort, ENGINE_MODELS, ENGINE_NAMES, engineName, ENGINE_TOOLS, MAIN_LANE, toolList, type EngineMode, type EngineTool, type IssueRef, type Role, SESSION_GONE } from "./types.js";
 import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
 import { ops } from "./ops.js";
@@ -134,6 +143,7 @@ import { AutomationStore, cleanAutomation, describeWhen, describeWho, dueAutomat
 import { PHASE_WORD } from "./check-list.js";
 import { shipLoop, type ShipDeps, type ShipLoop } from "./ship-loop.js";
 import { shipRun, type ShipRun } from "./ship-run.js";
+import { factory as startFactory, factoryParts, Refused as FactoryRefused, type Factory } from "./factory.js";
 import { cleanMode } from "./ship.js";
 import { authorToolOf, canWrite, cleanPrSettings, coalesce, parsePrCommand, permissionFor, prBrief, PrCommandStore, prReply, readOnly, toolFor, type PrComment as PrAskComment, type PrJob } from "./pr-commands.js";
 import { cleanPreflight, PREFLIGHT_TRY_N, runWords, type Preflight, type PreflightResult } from "./preflight.js";
@@ -171,7 +181,7 @@ import { builtinBin, builtinTailnet, builtinWanted, setBuiltinWanted } from "./l
 import { placeAgent, remoteRun, type RemoteRun } from "./machine-dispatch.js";
 import type { MachineTool, SessionOptionsPatch } from "./types.js";
 import type { ToolOption, ToolWindow } from "./routing.js";
-import { breaches as ruleBreaches, breachText, draftRule, DRAFT_SYSTEM, parseDraft, STANDING, type RuleCheck } from "./rules.js";
+import { breaches as ruleBreaches, breachText, changedSinceAsked, draftRule, DRAFT_SYSTEM, parseDraft, STANDING, type RuleCheck } from "./rules.js";
 import { baselineOf, baselineSafe, commandKey, compare, failingTests, onlyPre, preNote, type Baseline } from "./baseline.js";
 import { answerable, AWAY_ANSWER, riskyChange, failedVerdicts, SWITCH_AFTER, switchNote, switchTask, DONE_DAILY_CAP, DONE_SYSTEM, doneInTask, doneJudgeWanted, doneNudge, doneRequest, parseDone, readRepoFacts, REPO_FACTS_SCRIPT, repoBriefText, splitWay, madeFolder, emptyMadeFolder, turnEvidence, wantsDone } from "./agentic.js";
 import { mayKeepGoing, saidKeepGoing } from "./keep-going.js";
@@ -182,6 +192,9 @@ import { classesOf, touchesSecrets } from "./command-class.js";
 import { designRoutes, Designs, type DesignDeps, type DesignHost } from "./designs.js";
 import { designTool } from "./design-tool.js";
 import { blobStore } from "./blobs.js";
+import { dropHandedFile } from "./picture-delete.js";
+import { deleteShown, serveStamped } from "./picture-route.js";
+import { DeletedPictures } from "./deleted-pictures.js";
 import { answerAsk, buildDive, DeepDives, DIVE_MODELS, diveBrief, newAskId, pageStale, writePage, type Dive, type DiveChanges, type DiveHost } from "./deep-dive.js";
 import { detectStyle, plainMessage } from "./commit-text.js";
 import { swapDriver } from "./driver-swap.js";
@@ -197,14 +210,18 @@ import { briefWords, dailyBriefs, type CrewInput, type DailyBrief } from "./dail
 import { fromGh, fromGithubApi, rerequestReview, statusOf, type PrStatus } from "./github-status.js";
 import { prDetailFromGh, type PrDetail } from "./pr-detail.js";
 import { AutopilotStore, needsText, pilotBrief, reasonsFor, shouldStart, type PilotPr, type PilotPrRecord, type PilotReason } from "./autopilot.js";
-import { handBack, openSignIn as openScreenSignIn, pauseScreen, resumeScreen, screensIn, setPersonAway, setScreenLanes, skipSignIn, takeScreen, type ScreenTell } from "./browser-screen.js";
+import { fillingSignIn, handBack, openSignIn as openScreenSignIn, pauseScreen, resumeScreen, screensIn, setPersonAway, setScreenLanes, signInStuck, skipSignIn, takeScreen, type ScreenTell } from "./browser-screen.js";
 import { browserDriver } from "./browser-driver.js";
+import { canRemember, forgetLogin, loginHost, loginUsed, rememberLogin, savedLogins, SIGN_IN_TROUBLE, type SignInEnd } from "./browser-logins.js";
 import { commitPaths, conflictsText, FRIDAY, fixMessage, fromPerson, MAX_CHECK_ROUNDS, MAX_CONFLICT_ROUNDS, notRunEnd, prBranch, shepherdNext } from "./shepherd.js";
 import { checksText, type CheckFailure } from "./pr-checks.js";
 import { landedWatch, type LandedWatch } from "./landed-watch.js";
 import { pushCiWatch, type PushCiWatch } from "./push-ci.js";
 import { feedbackText, fromWriter, unseen, type PrComment } from "./pr-feedback.js";
 import type { EventBody, ReviewFinding } from "./types.js";
+import { AskSweep } from "./ask-sweep.js";
+import { keepsName } from "./person-named.js";
+import { openRooms, roomsFor } from "./open-rooms.js";
 import { attentionIn, crewOf, finishedSeq, prOf, previewOf, rowFactsOf, sinceOf as stateSince, sortAttention, workingIn, type Attention, type Crew, type Preview, type RowFacts, type SessionPr, type Working } from "./attention.js";
 import { Bus, DELTA_ORIGIN, type BusMessage } from "./bus.js";
 import { cleanFocus } from "./focus.js";
@@ -228,7 +245,8 @@ import { pointBridge } from "./client/point.js";
 import type { Attachment, Thinking } from "./types.js";
 import { laneName, SessionCore, type Command } from "./session/core.js";
 import { buildDigest } from "./session/digest.js";
-import { can, canDriveLane, driverOf, pendingFor, project, roleOf, runOf, type SessionState } from "./session/projection.js";
+import { stepEfforts } from "./factory-model.js";
+import { can, canDriveLane, driverOf, effortSettled, pendingFor, project, roleOf, runOf, type SessionState } from "./session/projection.js";
 import { ownComputerBudget, SessionStore, WorkspaceClosing } from "./session/store.js";
 import type { DiffFile, ImportedTurn, Member, PresenceMember, RepoCall, SessionEvent } from "./types.js";
 import { whoseWork } from "./own-plan.js";
@@ -240,9 +258,12 @@ import { cantMove, cloneOn, cloneable, movedName, moveTask } from "./continue-on
 import type { Packed, Unpacked } from "./runner/move.js";
 import { CUT_WINDOW_MS, lanesToReattach, laneToWake, liveIn, reattachAll, reattachParams, workWaiting } from "./reattach.js";
 import { jobsCutByRestart, jobsCutWords } from "./restart-continue.js";
+import { badModel, calledOff, cleanAtLimit } from "./crew-limits.js";
+import { CrewSwitch, MarkGate } from "./crew-switch.js";
 import { backBrief as backBriefOf, TeamLooks } from "./team-views.js";
 import { learnedFrom, learnedView, revisionOf, type Learned } from "./route-learning.js";
 import { burn, signInOf } from "./forecast.js";
+import { lastRead } from "./plan-readings.js";
 import { recordOf, RunLog } from "./run-log.js";
 import { moveAhead, type AheadDeps } from "./limit-ahead.js";
 
@@ -255,16 +276,17 @@ import type { PeerNote } from "./types.js";
 import { ago as agoOf, LocalPeers, LOOK_AT as SESSIONS_LOOKED_AT, MODE_RANK, newId, placeOf as placeOfSession, scheduleOf } from "./app-tools.js";
 import { genUiTool } from "./gen-ui.js";
 import { branchesAt, branchRef, cleanProject, isFolderProject, parseLsRemote, projectNote, repoAt, repoKey, repoName, resolveMember, type MemberRepo, type RoomProject } from "./room-project.js";
-import { backAt, backupText, offBackup, onBackup, backupOf, backupsOf, cleanBackups, checkInDue, checkInText, cleanCheckIn, describeCheckIn, keepRunState, MAX_CHECKINS, missedSlot, quietCheckIns, type CheckIn, cleanRoom, cleanTrust, cleanTeammate, FILES_RULE, MEMORY_FILE, MEMORY_MAX, memoryText, defaultFolder, makeFolder, MAX_ROOMS, MAX_TEAMMATES, MAX_THREADS, NEW_THREAD, onOwnModel, projectsOf, roomKeep, runsOnName, teammateNote, TeammateStore, worktreeHolding, type Room, type Teammate, type TeammateView } from "./teammates.js";
+import { backAt, backupText, offBackup, onBackup, backupOf, backupsOf, cleanBackups, carriedEffort, checkInDue, checkInText, cleanCheckIn, describeCheckIn, keepRunState, MAX_CHECKINS, missedSlot, quietCheckIns, type CheckIn, cleanRoom, cleanTrust, cleanTeammate, FILES_RULE, MEMORY_FILE, MEMORY_MAX, memoryText, defaultFolder, makeFolder, MAX_ROOMS, MAX_TEAMMATES, MAX_THREADS, NEW_THREAD, onOwnModel, projectsOf, roomKeep, runsOnName, teammateNote, TeammateStore, worktreeHolding, type Room, type Teammate, type TeammateView, type Fallback } from "./teammates.js";
 import { limitHit, planLimitHit, policyFlagged, signedOut } from "./limit-reset.js";
 import { LOOK_MS } from "./sleep.js";
 import { CONTINUE_AFTER_LIMIT, limitedTask, limitTargets, OUTAGE_NUDGE, RESUME_NUDGE } from "./limit-handoff.js";
 import { freehandOf } from "./freehand.js";
 import { noteRunEnd, outOfUsageAnywhere } from "./limited.js";
-import { heldByPerson, runnableQueue } from "./held.js";
+import { heldByPerson, runnableQueue, stoppedByPerson } from "./held.js";
 import { retryAfterError, waitOutShortLimit } from "./recovery.js";
 import { Clock } from "./clock.js";
 import { hopBehind, mergeOrder, taskBranch } from "./agent-mesh.js";
+import { tooLong } from "./held-messages.js";
 import { mkdir as mkdirAt, open as openAt, rename as renameAt, writeFile as writeFileAt } from "node:fs/promises";
 import { ownModelId } from "./own-model-id.js";
 import { shortModelName } from "./model-label.js";
@@ -291,7 +313,7 @@ import { visitKeep, visitNote, visitRefusal, visitStore, type Visit } from "./cr
 import { decisionsOf, offeredStore, withDecisions } from "./decision-memory.js";
 import { crewCarry, type CrewCarry } from "./crew-carry.js";
 import type { MateRun, TeamAway } from "./teammates.js";
-import { accountName, accountText, accountToFallTo, LOOK_BACK_MS, mayGoBack, onOtherAccount, type AccountRow } from "./crew-accounts.js";
+import { accountName, accountOut, accountText, accountToFallTo, LOOK_BACK_MS, mayGoBack, onOtherAccount, type AccountRow } from "./crew-accounts.js";
 import { hasAccounts, type AccountTool } from "./runner/accounts.js";
 import type { TeamBrief } from "./types.js";
 import { execFile as execFileCb, spawn as spawnChild } from "node:child_process";
@@ -313,6 +335,7 @@ import { outsideCommand, outsideSetup } from "./local/outside-mcp.js";
 import { enterPage, hasKey, keyCookieHeader, keylessRoute, Tickets } from "./local/local-key.js";
 import { keptShown, readKept } from "./local/whats-new-keep.js";
 import { ChannelBridge } from "./channels/bridge.js";
+import { chatApps } from "./channels/chat-routes.js";
 import { ChannelsConfig } from "./channels/config.js";
 import { LinearAgent } from "./channels/linear-agent.js";
 import { SlackAgent } from "./channels/slack-agent.js";
@@ -325,6 +348,7 @@ import { folderKey } from "./folder-key.js";
 import { parseWalk, settle, shouldRerun, WALK_BUDGET_MS, walkLabel, walkSendBack, walkSlug, walkYaml, frameName, type WalkResult, type WalkSpec, type WalkWidth } from "./walk.js";
 import { planWalk } from "./walk-plan.js";
 import { CrewHomeKeeper } from "./crew-home.js";
+import { crewApps } from "./crew-apps-carry.js";
 import { sleepNote, sleepPush, SLEEP_NOTE_MIN_MS, type CrewNow } from "./crew-always-on.js";
 
 
@@ -574,6 +598,8 @@ export interface AppOptions {
       /** Whether saving fails now, and when it last went through, for Settings › Updates › Health (diagnostics.ts health). */
       state?(): { failing?: { reason: string; since: number } };
       last?(): { savedAt: number | null; pending: boolean };
+      keep?(): Promise<void>;
+      logged?(): Promise<void>;
     };
     user: { id: string; name: string };
     /** Bringing back what was going waits for this (for a test: a message sent to a lane before it is back). */
@@ -689,6 +715,13 @@ export async function createApp(o: AppOptions) {
     sayHere();
   });
   /** A write that landed after Redis was closed (the app shutting down) is nothing to report; anything else is. */
+  /**
+   * On the disk before the person is told yes, so a crash or a force quit right after loses nothing they saw sent. Waited for half a
+   * second at most: a slow disk doesn't hold up the answer (it is still being written), and one that can't save says so itself (SaveBanner.tsx).
+   */
+  const onDisk = async (save: (() => Promise<void>) | undefined): Promise<void> => {
+    if (save) await Promise.race([save().catch(() => {}), new Promise<void>((r) => setTimeout(r, 500))]);
+  };
   const closingOr = (where: string, e: unknown) => {
     if (!/Connection is closed/i.test(String(e))) console.error(where, e);
   };
@@ -954,6 +987,7 @@ export async function createApp(o: AppOptions) {
    * for that step only: silence is never a yes, and never a stop either. Three no's in a row from the person on one teammate stop
    * its task (Hermes' and Codex's breaker).
    */
+  let askSweep: AskSweep | undefined;
   const goAheads = new Map<string, { sid: string; lane: string; timer?: ReturnType<typeof setTimeout> }>();
   const goAheadNos = new Map<string, number>();
   const AWAY_SKIP = "The person is away, so this waits for them: don't do it now. If it was a message, keep it as a draft in your folder. Note what you skipped, and why, for their morning brief, then carry on with the rest of your work.";
@@ -1163,8 +1197,11 @@ export async function createApp(o: AppOptions) {
     sessionsSoon.unref?.();
   };
   if (o.local?.nearby) o.local.nearby.onChange = () => appChanged("offers");
+  /** The Factory (factory.ts), once it has read what it kept. Set below. */
+  let factory: Factory | null = null;
   store.onAppended = (sid, ev) => {
     if (o.local) sessionsChanged();
+    factory?.hear(sid, ev.body.type);
     autopilotHear?.(sid, ev as SessionEvent);
     if (usage && ev.body.type === "session.created") void usage.sessionStarted(ev.body.options?.team ? "crew" : ev.body.options?.work ? "work" : "code").catch(() => {});
     if (usage && ev.body.type === "run.ended" && ev.body.outcome === "done" && ev.actor.kind === "agent") void usage.once("first_turn").catch(() => {});
@@ -1216,6 +1253,8 @@ export async function createApp(o: AppOptions) {
     }
     // A teammate's go-ahead (guardrails.ts): skipped at once while the person is away, given up after a while when no one is
     // watching, and three no's in a row stop the task.
+    // What an agent asked for work that is over meanwhile comes off by itself, with nothing said to it (ask-sweep.ts).
+    void askSweep?.hear(sid, ev as SessionEvent).catch((e) => closingOr("[asks]", e));
     if (ev.body.type === "engine.approval" && ev.body.guard) void crewGoAhead(sid, ev as SessionEvent).catch((e) => console.error("[go-ahead]", e));
     else if (ev.body.type === "engine.approval" && ev.body.scope === "commands") awayAsk(sid, ev as SessionEvent);
     if (ev.body.type === "instruction" && ev.body.approval && goAheads.has(ev.body.approval.id)) void goAheadAnswered(sid, ev as SessionEvent).catch((e) => console.error("[go-ahead]", e));
@@ -1251,6 +1290,11 @@ export async function createApp(o: AppOptions) {
     if (ev.body.type === "resume.scheduled") void redis.zadd(RESUMES, ev.body.at, `${sid} ${ev.lane ?? MAIN_LANE} ${ev.seq}`).catch(() => {});
     // An agent to wake at a time (wake_me_when, or Friday's own from a turn that ended waiting): kept by time, as resumes are.
     if (ev.body.type === "wake.set" && (ev.body.on.at || ev.body.wait)) void redis.zadd(WAKES, Math.min(ev.body.on.at ?? Infinity, ev.body.wait ? Date.now() + LOOK_MS : Infinity), `${sid} ${ev.body.id}`).catch(() => {});
+    // Something out between agents: looked over each minute until it is settled (tickTalk), so none is lost to a restart.
+    if (ev.body.type === "mesh.held" || (ev.body.type === "wake.set" && (ev.body.on.lane || ev.body.on.task || ev.body.on.thread)) || (ev.body.type === "instruction" && (ev.body.mesh || ev.body.peer))) void redis.sadd(TALK, sid).catch(() => {});
+    // An agent starting a turn for anything reads what was held for it in the same one.
+    // A person writing to it starts one: together, where it can be.
+    if (ev.body.type === "run.started" || (ev.body.type === "instruction" && ev.actor.kind === "human")) void mesh.releaseHeld(sid, { woke: ev.lane ?? MAIN_LANE }).catch((e) => closingOr("[mesh]", e));
     // A board task landing wakes whoever waits on it.
     if (ev.body.type === "board.reviewed" || ev.body.type === "board.finished") void mesh.wakeOnTask(sid, ev.body.id).catch((e) => closingOr("[wake]", e));
     if (ev.body.type === "pr.shepherd") void (ev.body.on ? redis.sadd(SHEPHERDS, sid) : redis.srem(SHEPHERDS, sid)).catch(() => {});
@@ -1258,6 +1302,8 @@ export async function createApp(o: AppOptions) {
     // going away hands its board work to someone else at once.
     if (ev.body.type === "board.posted") void redis.sadd(BOARDS, sid).catch(() => {});
     // A message for a coding tool of this computer's that is offline: it is started again, as the page would, to read it.
+    // What a person said is in its file at once, whichever way it came in, not at the next round of saving (local/kv.ts logged).
+    if (ev.body.type === "instruction" && ev.actor.kind === "human") void o.local?.saves?.logged?.();
     if (ev.body.type === "instruction" && o.local) void wakeOffline(sid, ev.lane ?? MAIN_LANE).catch((e) => closingOr("[friday] bringing a lane back", e));
     if (ev.body.type === "engine.detached") void mesh.onEngineGone(sid, ev.lane ?? MAIN_LANE).catch((e) => closingOr("[board]", e));
     // A Stop ends the agent's task, not the agent: what other agents were waiting on from it is answered, and it is free again.
@@ -1278,7 +1324,7 @@ export async function createApp(o: AppOptions) {
         if (d?.id && !((on[d.id] ?? 0) > 0)) scheduleHandoff(sid, d.id, lane);
       }).catch(() => {});
     }
-    if (["engine.approval", "agent.question", "run.ended", "handover.offered", "control.requested", "role.requested", "peer.held"].includes(b.type)) phoneFor(sid, ev as SessionEvent);
+    if (["engine.approval", "agent.question", "run.ended", "handover.offered", "control.requested", "role.requested", "peer.held"].includes(b.type) || (b.type === "teammate.switchask" && !b.again)) phoneFor(sid, ev as SessionEvent);
     if (!hooks.any) return;
     void (async () => {
       const state = await store.state(sid);
@@ -1307,6 +1353,7 @@ export async function createApp(o: AppOptions) {
     })().catch((err) => console.error("[notify-hook]", err));
   };
   await bus.start();
+  const deletedPictures = new DeletedPictures(redis, `${o.prefix}pictures-deleted`);
   const files = new FileStore(o.dataDir ?? process.env.DATA_DIR ?? path.join(process.cwd(), "data", "uploads"));
   // The Design page's pictures, in the same place, a folder per design (designs.ts).
   const designFiles = blobStore(o.dataDir ?? process.env.DATA_DIR ?? path.join(process.cwd(), "data", "uploads"));
@@ -1674,7 +1721,7 @@ export async function createApp(o: AppOptions) {
     if (end.body.outcome !== "done" && !failedWork) return;
     const before = events.findLast((e) => e.seq < end.seq && onLane(e) && e.body.type === "run.ended");
     // A Captain's own turns: what it learns it says (Learned:) and keeps itself (managers-run.ts learn), so none is read for it here.
-    if (state.options.manager) return;
+    if (state.options.manager || state.options.memory) return;
     const { text, tools } = transcriptOf(events, lane, before?.seq ?? 0);
     const began = before ? correctionOf(events, lane, before.seq) : "";
     // A fix can be small: a run that began with a correction is read however few tools it used. A run Friday set going itself (a
@@ -1791,10 +1838,9 @@ export async function createApp(o: AppOptions) {
     return [...judged, ...(await brain.checks(repo.key)).map((c) => ({ command: c.command, why: c.why, ran: (failed: boolean) => brain.checkRan(repo.key, c.id, failed) }))];
   }
 
-  /** What a rule reads on `lane` (rules.ts): the files its copy has changed, with their patches, and the commands its last run ran. */
+  /** What a rule reads on `lane` (rules.ts): the files changed since the person last asked, with their patches, and the commands its last run ran. */
   function changeOf(events: SessionEvent[], lane: string): { files: Extract<EventBody, { type: "agent.diff" }>["files"]; commands: string[] } {
     const onLane = (e: SessionEvent) => (e.lane ?? MAIN_LANE) === lane;
-    const diff = events.findLast((e) => onLane(e) && e.body.type === "agent.diff");
     const start = events.findLast((e) => onLane(e) && e.body.type === "run.started");
     const commands: string[] = [];
     for (const e of events) {
@@ -1809,7 +1855,7 @@ export async function createApp(o: AppOptions) {
         }
       }
     }
-    return { files: diff?.body.type === "agent.diff" ? diff.body.files : [], commands };
+    return { files: changedSinceAsked(events, lane), commands };
   }
 
   /**
@@ -3314,7 +3360,7 @@ export async function createApp(o: AppOptions) {
   /** What the project brain and its Deep Dive say for a lane's first turn. */
   async function brainBrief(sid: string, lane: string, task: string, state: SessionState): Promise<string> {
     const ws = workspaceOf(state);
-    if (!ws) return "";
+    if (!ws || state.options.memory === "none") return "";
     const brain = tenant(ws).brain;
     const learned = (await brain.enabled()) && (await brain.repos()).length > 0;
     const dives = tenant(ws).dives;
@@ -3342,6 +3388,10 @@ export async function createApp(o: AppOptions) {
   const BOARDS = `${o.prefix}boards`;
   const RESUMES = `${o.prefix}resumes`;
   const WAKES = `${o.prefix}wakes`;
+  /** Sessions with an ask open, for the next start to look at (ask-sweep.ts). */
+  const ASKS = `${o.prefix}asks`;
+  /** The sessions with a message held, a question, a task or a wake out between agents (tickTalk). */
+  const TALK = `${o.prefix}talk`;
   /** A wake's time waiting on an agent at work is pushed back while that agent has been heard from within this long. */
   const WAKE_QUIET_MS = 15 * 60_000;
   const asJson = (s: string): unknown => {
@@ -3441,14 +3491,14 @@ export async function createApp(o: AppOptions) {
         const names = failures.map((f) => f.name).slice(0, 3).join(", ");
         // The step first, then the work: everything the agent does after it is the answer to it.
         await say({ type: "pr.shepherd.step", step: "checks", count: n, text: `${n} check${n === 1 ? "" : "s"} failed (${names}). Handed to the agent, round ${act.round} of ${MAX_CHECK_ROUNDS}.` });
-        const said = await say({ type: "instruction", text: checksText(failures, watch.prUrl), interrupt: false });
+        const said = await say({ type: "instruction", text: checksText(failures, watch.prUrl), interrupt: false, hop: 0 });
         if (said.ok) void bus.wake(sid, lane);
         return "checks";
       }
       // A conflict with the base: the agent merges it in, resolves it, tests and pushes (shepherd.ts conflictsText).
       case "conflicts": {
         await say({ type: "pr.shepherd.step", step: "conflicts", text: `The pull request conflicts with its base branch. Handed to the agent to merge and resolve, try ${act.round} of ${MAX_CONFLICT_ROUNDS}.` });
-        const said = await say({ type: "instruction", text: conflictsText(watch.prUrl, state.options.pr?.base ?? ""), interrupt: false });
+        const said = await say({ type: "instruction", text: conflictsText(watch.prUrl, state.options.pr?.base ?? ""), interrupt: false, hop: 0 });
         if (said.ok) void bus.wake(sid, lane);
         return "conflicts";
       }
@@ -3470,7 +3520,7 @@ export async function createApp(o: AppOptions) {
         const n = send.length;
         await say({ type: "pr.shepherd.step", step: "comments", count: n, who, text: `${n} new review comment${n === 1 ? "" : "s"} from ${who.join(", ")}. Handed to the agent.` });
         await say({ type: "pr.feedback", prUrl: watch.prUrl, ids: fresh.map((c) => c.id), count: n, ...(held ? { held } : {}) });
-        const said = await say({ type: "instruction", text: feedbackText(send, watch.prUrl), interrupt: false });
+        const said = await say({ type: "instruction", text: feedbackText(send, watch.prUrl), interrupt: false, hop: 0 });
         if (said.ok) void bus.wake(sid, lane);
         return "comments";
       }
@@ -3547,7 +3597,7 @@ export async function createApp(o: AppOptions) {
       return state.engines[lane]?.mode === "plan" || state.terminals?.[lane] ? "note" : "wake";
     },
     wake: async (sid, lane, text) => {
-      const said = await store.append(sid, FRIDAY, { type: "instruction", text, interrupt: false }, { lane });
+      const said = await store.append(sid, FRIDAY, { type: "instruction", text, interrupt: false, hop: 0 }, { lane });
       if (said.ok) void bus.wake(sid, lane);
     },
     say: (sid, lane, text) => store.append(sid, FRIDAY, { type: "chat", text }, { lane }),
@@ -3565,6 +3615,12 @@ export async function createApp(o: AppOptions) {
     })().catch((e) => console.error("[push-ci]", sid, e));
   };
 
+  /** How many agents one look of the clocks may start here (start-room.ts). On the hosted service they run on people's own computers. */
+  const startRoom = async (): Promise<StartRoom | undefined> => {
+    if (!o.local) return undefined;
+    const states = await Promise.all((await redis.smembers(TALK).catch(() => [] as string[])).map((sid) => store.state(sid).catch(() => null)));
+    return StartRoom.now(states.reduce((n, s) => n + (s ? [MAIN_LANE, ...s.lanes.map((l) => l.id)].filter((l) => runOf(s, l).status === "running").length : 0), 0));
+  };
   /**
    * Agents set to carry on when their usage limit resets (resume.at), once their time comes.
    *
@@ -3574,12 +3630,17 @@ export async function createApp(o: AppOptions) {
    */
   const tickResumes = async (now = Date.now()): Promise<string[]> => {
     const sent: string[] = [];
+    const room = await startRoom();
     for (const entry of await redis.zrangebyscore(RESUMES, "-inf", now).catch(() => [] as string[])) {
       if (!(await redis.zrem(RESUMES, entry))) continue;
       const [sid = "", lane = MAIN_LANE, seq = ""] = entry.split(" ");
       try {
         const due = (await store.state(sid)).resumes[lane];
         if (!due || String(due.seq) !== seq) continue;
+        if (room && !room.may(sid, lane, false)) {
+          await redis.zadd(RESUMES, now, entry);
+          continue;
+        }
         // A teammate's: carried on as Friday, told why (teamResume).
         if (teamResume && (await store.state(sid)).options.team) (await teamResume(sid, lane, due.seq)) && sent.push(sid);
         if (teamResume && (await store.state(sid)).options.team) continue;
@@ -3588,6 +3649,8 @@ export async function createApp(o: AppOptions) {
         else await store.append(sid, FRIDAY, { type: "resume.cancelled", why: r.error ?? "It couldn't be sent." }, { lane });
       } catch (err) {
         console.error(`[resume] ${entry}:`, err);
+        // Not lost: tried again in a minute, as a wake is. The session still says whether it is due.
+        void redis.zadd(RESUMES, now + 60_000, entry).catch(() => {});
       }
     }
     return sent;
@@ -3597,6 +3660,7 @@ export async function createApp(o: AppOptions) {
   let teamResume: ((sid: string, lane: string, seq: number) => Promise<boolean>) | null = null;
   /** Agents whose wake's time has come (AgentMesh.fireWake): taking the entry out is the claim, so one server sends it. */
   const tickWakes = async (now = Date.now()): Promise<void> => {
+    const room = await startRoom();
     const due = await redis.zrangebyscore(WAKES, "-inf", now).catch(() => [] as string[]);
     // Several of one agent's wakes due at once (Friday was closed while they came due): only its newest goes off, the older ones
     // are cancelled, rather than two turns in a row each saying "It's been 600 minutes" (2026-12-15: two wakes after a night shut).
@@ -3641,6 +3705,10 @@ export async function createApp(o: AppOptions) {
           await store.append(sid, { id: "friday", name: "Friday", kind: "system" }, { type: "wake.cancelled", id }, { lane: w.lane });
           continue;
         }
+        if (room && !room.may(sid, w.lane, runOf(st, w.lane).status === "running")) {
+          await redis.zadd(WAKES, now, entry);
+          continue;
+        }
         const mins = Math.max(1, Math.round((now - (events.find((e) => e.seq === w.seq)?.ts ?? now)) / 60_000));
         // Long past its time: Friday wasn't running when it came due (a night shut, a reinstall), said so rather than letting the agent
         // read "600 minutes passed" as the wait it asked for.
@@ -3674,6 +3742,25 @@ export async function createApp(o: AppOptions) {
     }
   };
   clock.every("boards", 60_000, tickBoards);
+  // Each session whose agents have something out with each other, once a minute: held messages go when they can, and finished work whose
+  // giver was never told is told (AgentMesh.sweepTalk). One with nothing left open leaves the list.
+  const tickTalk = async (now = Date.now()): Promise<void> => {
+    const room = await startRoom();
+    for (const sid of await redis.smembers(TALK).catch(() => [] as string[])) {
+      if (!(await redis.set(`${o.prefix}talk-lock:${sid}`, "1", "PX", 55_000, "NX").catch(() => null))) continue;
+      try {
+        if (await mesh.sweepTalk(sid, now, room)) continue;
+        await redis.srem(TALK, sid);
+        // Something new since the look, as it was taken off: back on.
+        if (!(await store.exists(sid))) continue;
+        const [st, evs] = await Promise.all([store.state(sid), store.events(sid)]);
+        if (Object.keys(st.heldTalk ?? {}).length || Date.now() - (evs.at(-1)?.ts ?? 0) < 180_000) await redis.sadd(TALK, sid);
+      } catch (e) {
+        closingOr("[mesh] sweep:", e);
+      }
+    }
+  };
+  clock.every("talk", 60_000, tickTalk);
   const core = new SessionCore(
     store,
     (sid, lane) => void bus.wake(sid, lane),
@@ -3687,6 +3774,7 @@ export async function createApp(o: AppOptions) {
     // Whether people besides a session's owner work in its sessions (Team) or watch them (Solo).
     async () => false,
   );
+  askSweep = new AskSweep({ state: (sid) => store.state(sid), events: (sid) => store.events(sid), clear: (sid, a, by) => core.clearAsk(sid, a, by), ...(o.local ? { list: { add: (sid) => redis.sadd(ASKS, sid), remove: (sid) => redis.srem(ASKS, sid), all: () => redis.smembers(ASKS) } } : {}) });
   const hub = new EngineHub(store, bus, core);
   hub.freehandDefault = freehandDefaultOf;
   // A workspace that keeps teammates' messages to Edits on every member's computer (workspace-policy.ts), whatever a host raised:
@@ -3744,7 +3832,7 @@ export async function createApp(o: AppOptions) {
         const repo = await repoFor(sid, lane, state);
         if (!repo) return { output: "This session has no repository, so there's no project memory for it.", isError: true };
         if (name === "search_lessons") {
-          const chosen = pickBrief(await brain.list(repo.key), str(args.query, 500), 1_600);
+          const chosen = pickBrief(await brain.list(repo.key), str(args.query, 500), 1_600, { search: true });
           if (!chosen.length) return { output: `Nothing in ${repo.name}'s project memory matches that yet.` };
           return { output: `From ${repo.name}'s project memory:\n${chosen.map((e) => `- [${e.kind}] ${e.text} (${e.from.name}${e.from.title ? `, "${e.from.title}"` : ""})`).join("\n")}` };
         }
@@ -3870,6 +3958,8 @@ export async function createApp(o: AppOptions) {
   };
   const signedInThere = (parent: string, lane: string, at: { id: string; name: string }, tool: EngineTool, thread: string) =>
     waitSignedIn({ toolThere, waits: signIns, draw: (id, card) => store.append(parent, { id: "friday", name: "Friday", kind: "system" }, { type: "ui.card", id, card }, { lane }).then(() => {}) }, at, tool, thread);
+  /** The person's email and calendars (mailbox/service.ts), kept on this computer. */
+  const mailbox = o.local ? openMailbox({ redis, prefix: o.prefix, secret: o.secret, selfUrl: () => selfUrl }) : null;
   if (o.local) {
     const phoneHere = o.local.phone;
     mesh.machinesTool = machinesApi = machinesTool({
@@ -4455,7 +4545,7 @@ export async function createApp(o: AppOptions) {
       .map((t) => {
         const windows = windowsOf(t.tool);
         const used = windows.map((w) => w.usedPercent).filter((u): u is number => u !== null);
-        return { tool: t.tool, ready: t.loggedIn !== false, fullest: used.length ? Math.max(...used) : null, windows };
+        return { tool: t.tool, ready: t.loggedIn !== false, fullest: used.length ? Math.max(...used) : null, windows, ...(/^(?:api key|pay as you go)$/i.test(limits?.tools?.[t.tool]?.plan ?? "") ? { metered: true } : t.metered === undefined ? {} : { metered: t.metered }) };
       });
   };
   /** A coding tool started on the person's machine as a new lane of the session, in its own copy of the folder (hubs.ts). */
@@ -4536,6 +4626,10 @@ export async function createApp(o: AppOptions) {
           pause: (on) => setPaused(on),
           stopAll: () => stopAll({ id: "friday", name: "Friday" }),
           reap: (sid) => hub.reap(sid, false),
+          down: async () => {
+            for (const sid of await teammates.sessions())
+              for (const lane of Object.keys((await store.state(sid)).engines)) await callHost("stop", { sid, lane }, hostCtx(o.local!.user)).catch(() => {});
+          },
           up: async () => {
             const team = await teammates.team();
             if (!team) return;
@@ -4554,6 +4648,9 @@ export async function createApp(o: AppOptions) {
           },
           exists: async (p) => existsSync(p),
           hosts: o.local.hosts ?? null,
+          kept: async () => o.local?.saves?.keep?.(),
+          apps: crewApps,
+          version: ourVersion,
           push: async (once, note) => {
             const team = await teammates.team();
             if (team) await phonePush?.done(once, { ...note, sid: team, kind: "crew" });
@@ -4615,7 +4712,12 @@ export async function createApp(o: AppOptions) {
    */
   let routineBlocks: () => Promise<ShipAskLike[]> = async () => [];
   let answerRoutineBlock: (id: string, ok: boolean) => Promise<unknown> = async () => {};
-  const needsYou = new NeedsYou({ store, redis, prefix: o.prefix, handle: (sid, me, cmd) => core.handle(sid, me, cmd), suggester: suggestWith, workflows: { asks: () => (workflows ? workflows.asks() : Promise.resolve([])), answer: async (id, run, ok, said) => { const w = workflows ? await workflows.get(id) : null; if (!w) throw new Error("That workflow is gone."); return workflows!.answer(w, run, ok, said); } }, ...(o.decisionLog ? { checks: { answer: (wid, me, repo, entry, take) => answerCheck(wid, me, repo, entry, take) } } : {}), prCommands: { asks: () => prCommandNeeds().asks(), answer: (id, ok) => prCommandNeeds().answer(id, ok) }, ship: { asks: async () => [...(ship ? await ship.needs.asks() : []), ...(shipper ? await shipper.asks().catch(() => []) : []), ...(await routineBlocks().catch(() => []))], answer: (id, ok) => id.startsWith("routine:") ? answerRoutineBlock(id, ok) : (id.startsWith("run:") && shipper ? shipper.answer(id, ok) : ship ? ship.needs.answer(id, ok) : Promise.reject(new Error("Ticket to PR runs in Friday on your own computer."))) } });
+  /** A crew mate's ask to go on with a fallback, answered from the Needs you list: throws with why it couldn't. */
+  const answerSwitchAsk = async (wid: string, me: { id: string; name: string }, mate: string, go: boolean, to?: string) => {
+    const wrong = await answerSwitch(mate, go, to ? { tool: to as EngineTool } : undefined);
+    if (wrong) throw new Error(wrong);
+  };
+  const needsYou = new NeedsYou({ store, redis, prefix: o.prefix, handle: (sid, me, cmd) => core.handle(sid, me, cmd), suggester: suggestWith, switches: { answer: answerSwitchAsk }, workflows: { asks: () => (workflows ? workflows.asks() : Promise.resolve([])), answer: async (id, run, ok, said) => { const w = workflows ? await workflows.get(id) : null; if (!w) throw new Error("That workflow is gone."); return workflows!.answer(w, run, ok, said); } }, ...(o.decisionLog ? { checks: { answer: (wid, me, repo, entry, take) => answerCheck(wid, me, repo, entry, take) } } : {}), prCommands: { asks: () => prCommandNeeds().asks(), answer: (id, ok) => prCommandNeeds().answer(id, ok) }, ship: { asks: async () => [...(ship ? await ship.needs.asks() : []), ...(shipper ? await shipper.asks().catch(() => []) : []), ...(await routineBlocks().catch(() => [])), ...(factory ? await factory.asks() : [])], answer: (id, ok) => id.startsWith("factory:") && factory ? factory.answer(id, ok) : id.startsWith("routine:") ? answerRoutineBlock(id, ok) : (id.startsWith("run:") && shipper ? shipper.answer(id, ok) : ship ? ship.needs.answer(id, ok) : Promise.reject(new Error("Ticket to PR runs in Friday on your own computer."))) } });
   // The daily brief and standup (daily-brief.ts): each person's morning and evening across everything they have going, from the
   // logs. The Crew's places come from the edition's own Crew (set below with the teammates, or the hosted one's).
   let briefCrew: (wid: string, me: { id: string; name: string }) => Promise<(CrewInput & { away: boolean }) | null> = async () => null;
@@ -4656,7 +4758,7 @@ export async function createApp(o: AppOptions) {
    * For tests, in a dry run: tools whose start fails, the tools this computer has (null: as if it couldn't say), and how long a
    * short rate limit is waited out (teamSwitch). Set through the app's `teammates` hooks.
    */
-  const teammateDry: { failing: Set<string>; tools: EngineTool[] | null; retryMs?: number; /** Each tool's accounts as the host would list them (crew-accounts.ts). */ accounts?: Partial<Record<AccountTool, AccountRow[]>> } = { failing: new Set(), tools: null };
+  const teammateDry: { failing: Set<string>; tools: EngineTool[] | null; retryMs?: number; /** Each tool's accounts as the host would list them (crew-accounts.ts). */ accounts?: Partial<Record<AccountTool, AccountRow[]>>; /** The tools paid for by use; null: as if it couldn't say. */ metered?: EngineTool[] | null } = { failing: new Set(), tools: null };
   /** Sessions and automation runs agents may start for the person in an hour, all agents together: teammates and rooms too. */
   const AGENT_STARTS_PER_HOUR = 8;
   /** Sessions an agent started: those don't start more (one level only), so sessions can't fan out into sessions. */
@@ -4685,7 +4787,8 @@ export async function createApp(o: AppOptions) {
     if (had && (await store.exists(had))) {
       if (!crewTitled) {
         crewTitled = true;
-        if ((await store.state(had)).title === "Team") await store.append(had, FRIDAY, { type: "session.updated", options: {}, title: "Crew" }).catch(() => (crewTitled = false));
+        const now = await store.state(had);
+        if (now.title === "Team" && !now.named) await store.append(had, FRIDAY, { type: "session.updated", options: {}, title: "Crew" }).catch(() => (crewTitled = false));
       }
       return had;
     }
@@ -4754,7 +4857,8 @@ export async function createApp(o: AppOptions) {
       // Its branch already out in a worktree somewhere else: that is its copy (teammates.ts worktreeHolding). One whose folder has
       // gone is let go of first, so the branch can be checked out again here.
       const held = !(await there(copy.path)) ? worktreeHolding(await git(top, ["worktree", "list", "--porcelain"]).catch(() => ""), copy.branch) : null;
-      if (held && path.resolve(held) !== path.resolve(copy.path) && path.resolve(held) !== path.resolve(top)) {
+      // Its own usual folder too: Git before 2.44 or so won't check a branch out again where a deleted folder still holds it (Debian 12).
+      if (held && path.resolve(held) !== path.resolve(top)) {
         if (await there(held)) copy.path = held;
         else await worktreeChange(top, ["prune"], 120_000).catch(() => "");
       }
@@ -4802,7 +4906,12 @@ export async function createApp(o: AppOptions) {
     const dirs = [...new Set([...ownDirs, ...roomDirs, ...knowledgeDirs(t.knowledge)])].filter((d) => d !== (copy?.path ?? projectsOf(t)[0] ?? t.folder));
     // Its home chat deleted (lane.cleared): a conversation of its own from then on, so its coding tool starts fresh there. Kept to
     // the runner's 40 characters, with no "." (a room's or a visit's).
-    const cut = at ? undefined : (await store.state(sid).catch(() => null))?.cleared?.[t.lane];
+    const now = await store.state(sid).catch(() => null);
+    const cut = at ? undefined : now?.cleared?.[t.lane];
+    // A tool new to its lane (a fallback, its own again) starts at the level it has there, its first turn included. One already on
+    // the lane keeps what the person set for it since.
+    const lane = at?.lane ?? t.lane;
+    if (tool && (now?.engines[lane]?.tool !== tool || now?.effortsAhead?.[lane])) await setEffort(sid, owner, lane, t, { id: "friday", name: "Friday", kind: "system" });
     const params = {
       sid,
       invite: signInvite(o.secret, sid, "owner"),
@@ -4918,7 +5027,8 @@ export async function createApp(o: AppOptions) {
    */
   const crewBudget = new CrewBudget({
     events: (sid) => store.events(sid),
-    windows: (sid, lane) => hub.usage(sid, lane),
+    windows: (sid, lane, tool) => hub.usage(sid, lane, tool),
+    look: (sid, lane, tool) => hub.lookAgain(sid, lane, tool),
     claim: async (k) => (await redis.set(`${o.prefix}budget-said:${k}`, "1", "EX", 3 * 86_400, "NX")) === "OK",
     say: (sid, body) => store.append(sid, { id: "friday", name: "Friday", kind: "system" }, body, { lane: MAIN_LANE }),
   });
@@ -4999,7 +5109,7 @@ export async function createApp(o: AppOptions) {
     const list = await teammates!.list();
     return Object.fromEntries(await Promise.all(Object.keys(r.lanes).map(async (id): Promise<[string, MemberRepo]> => { const t = list.find((x) => x.id === id); return [id, t ? await memberRepo(p, t) : { state: "unresolved" }]; })));
   };
-  const roomViews = async () => Promise.all((await teammates!.rooms()).map((r) => teamLooks.room(r, signInvite(o.secret, r.sid, "owner"))));
+  const roomViews = async () => Promise.all((await openRooms(await teammates!.rooms(), { buried: (sid) => store.buried(sid), exists: (sid) => store.exists(sid), drop: (r) => teammates!.removeRoom(r) })).map((r) => teamLooks.room(r, signInvite(o.secret, r.sid, "owner"))));
   /**
    * The Team room's own counts, as each room's are: its teammates at work there and those waiting on the person there (Arun,
    * 2026-10-28: "really iron out bugs and feature problems and gaps"; its sidebar row said "None working" while the lead worked).
@@ -5008,7 +5118,16 @@ export async function createApp(o: AppOptions) {
   /** Puts each switched teammate whose limit has lifted back on its own tool (a timer calls it; tests too). */
   let runBack: () => Promise<void> = async () => {};
   /** The person's answer to a crew mate's switch that waits on them (Teammate.switchAsk): go to its fallback, or wait. */
-  let answerSwitch: (id: string, go: boolean) => Promise<string | null> = async () => "Switching isn't on here.";
+  let answerSwitch: (id: string, go: boolean, pick?: Fallback) => Promise<string | null> = async () => "Switching isn't on here.";
+  /** After an edit of what it does at a limit: an ask still waiting is answered by it (move, or wait), and stopped work looked at. */
+  const afterLimitEdit = async (was: Teammate) => {
+    const t = await teammates?.get(was.id);
+    if (!t) return;
+    if (t.switchAsk && t.tool === was.tool && t.onLimit !== was.onLimit && t.onLimit !== "ask") await answerSwitch(t.id, t.onLimit !== "wait");
+    else if (t.tool !== was.tool) await sweepSwitch(t.id, { soon: true });
+  };
+  /** One crew mate's stopped work looked at now (crew-switch.ts sweep). */
+  let sweepSwitch: (id: string, o?: { soon?: boolean }) => Promise<void> = async () => {};
   /** A crew mate's routine run now, as Run now asks (the same as on its schedule). */
   let routineNow: (id: string, routine: string) => Promise<string | null> = async () => "Routines aren't on here.";
   /** A crew mate's goal checked now, from its Goals page (teammate-goals.ts): null when asked, else why not. */
@@ -5036,8 +5155,8 @@ export async function createApp(o: AppOptions) {
   let lastLooked = 0;
   /** A teammate's effort on one of its lanes (its tool's level, or none for Auto): its record's, set as the lane's own. */
   // A coding tool's alone: Friday Code on an own model takes no level (a teammate's record never has one there).
-  const setEffort = async (sid: string, owner: { id: string; name: string }, lane: string, t: Teammate) =>
-    t.tool === "friday" ? undefined : store.append(sid, { id: owner.id, name: owner.name, kind: "human" }, { type: "lane.effort", effort: t.effort ?? null, tool: t.tool }, { lane });
+  const setEffort = async (sid: string, owner: { id: string; name: string }, lane: string, t: Teammate, by: SessionEvent["actor"] = { id: owner.id, name: owner.name, kind: "human" }) =>
+    t.tool === "friday" || effortSettled(await store.state(sid).catch(() => null), lane, { tool: t.tool, effort: t.effort }) ? undefined : store.append(sid, by, { type: "lane.effort", effort: t.effort ?? null, tool: t.tool }, { lane });
   /** The rooms as the Team room's teammates are told them: each one's members, who is working on what, and its last words. */
   const roomsBrief = async (list: Teammate[]): Promise<string> => teamLooks.roomsBrief((await teammates!.rooms()).filter((r) => !r.thread), (id) => list.find((t) => t.id === id)?.name);
   /**
@@ -5101,15 +5220,16 @@ export async function createApp(o: AppOptions) {
       // made in a row, came out the same pink).
       const look = c.look ?? distinctLook(more.madeBy && list.some((x) => (x.look ?? x.name) === c.name) ? `${c.name}-${randomBytes(2).toString("hex")}` : c.name, list.map((x) => x.look ?? x.name));
       // No apps until given (mate-apps.ts): it asks with request_app when it needs one. Only those made before keep every app.
-      const t: Teammate = { id: randomBytes(5).toString("hex"), ...c, ...budgetPatch(body), ...(more.mode ? { mode: more.mode } : {}), ...(more.madeBy ? { madeBy: more.madeBy } : {}), look, folder, lane, apps: cleanApps(body.apps) ?? {}, created: Date.now() };
+      // Made from one sentence (the New agent page's "What do you want done?"; mate-setup.ts): that sentence is the person's first
+      // message in its chat, and its first turn is led by what to do with it (mate-first.ts).
+      const first = typeof body.first === "string" ? body.first.trim().slice(0, 4000) : "";
+      // One the person makes offers work too, from its first day (Arun, 2026-12-26); it is a press away on its page.
+      const t: Teammate = { id: randomBytes(5).toString("hex"), ...c, ...(more.madeBy ? {} : { initiative: "offers" as const }), ...(first ? { hired: true as const } : {}), ...budgetPatch(body), ...(more.mode ? { mode: more.mode } : {}), ...(more.madeBy ? { madeBy: more.madeBy } : {}), look, folder, lane, apps: cleanApps(body.apps) ?? {}, created: Date.now() };
       await teammates!.put(t);
       if (t.effort) await setEffort(sid, owner, lane, t);
       // The first teammate leads: what is said in the Team room goes to it, and it hands the rest on (agent-mesh.ts).
       if (!list.length) await core.handle(sid, owner, { type: "lead.set", lane, auto: true });
       await startTeammate(sid, owner, t).catch((e: Error) => console.error(`[teammates] ${t.name} didn't start: ${e.message}`));
-      // Made from one sentence (the New agent page's "What do you want done?"; mate-setup.ts): that sentence is the person's first
-      // message in its chat, so it starts on the job and sets up its own routine (manage_routine) as it would when asked there.
-      const first = typeof body.first === "string" ? body.first.trim().slice(0, 4000) : "";
       if (first) await core.handle(sid, owner, { type: "instruct", lane, text: first }).catch((e: Error) => console.error(`[teammates] ${t.name}'s first message: ${e.message}`));
       return t;
     });
@@ -5390,7 +5510,8 @@ export async function createApp(o: AppOptions) {
       return o ? { id: o[0], name: o[1].name } : null;
     };
     trustAnswer = async (sid, ev) => {
-      if (ev.body.type !== "engine.approval" || !ev.body.guard || ev.body.guard === "takeover") return;
+      // hostsOwn: only the person's own press says yes (a mail sent from their address), whatever it is trusted with.
+      if (ev.body.type !== "engine.approval" || !ev.body.guard || ev.body.guard === "takeover" || ev.body.hostsOwn) return;
       const lane = ev.lane ?? MAIN_LANE;
       const place = await placeOf(sid, lane);
       const t = place ? await teammates.get(place.id) : null;
@@ -5434,7 +5555,7 @@ export async function createApp(o: AppOptions) {
       await core.handle(sid, owner, { type: "approval.answer", lane, id: ev.body.id, approve: true });
     };
     overnightAnswer = async (sid, ev) => {
-      if (ev.body.type !== "engine.approval" || !ev.body.guard || ev.body.guard === "takeover") return false;
+      if (ev.body.type !== "engine.approval" || !ev.body.guard || ev.body.guard === "takeover" || ev.body.hostsOwn) return false;
       const lane = ev.lane ?? MAIN_LANE;
       const place = await placeOf(sid, lane);
       const t = place ? await teammates.get(place.id) : null;
@@ -5463,7 +5584,7 @@ export async function createApp(o: AppOptions) {
       // Friday's own yes (a standing trust, overnight, a goal step's go) isn't the person's by day.
       if (events.some((e) => e.body.type === "goahead.trusted" && e.body.id === askId)) return;
       const ask = events.findLast((e) => e.body.type === "engine.approval" && e.body.id === askId);
-      if (ask?.body.type !== "engine.approval" || !ask.body.guard) return;
+      if (ask?.body.type !== "engine.approval" || !ask.body.guard || ask.body.hostsOwn) return;
       const offer = offerFor({ guard: ask.body.guard, item: ask.body.items[0] ?? "", ...(ask.body.target ? { target: ask.body.target } : {}) });
       if (!offer || t.overnightOffered?.includes(offer.kind) || t.overnight?.some((r) => r.kind === offer.kind && (r.scope === offer.scope || r.scope === "*"))) return;
       const took = await teammates.update(t.id, (cur) => (cur.overnightOffered?.includes(offer.kind) ? null : { ...cur, overnightOffered: [...(cur.overnightOffered ?? []), offer.kind] }));
@@ -5528,7 +5649,8 @@ export async function createApp(o: AppOptions) {
       if (process.env.FRIDAY_TEAMMATES_DRY === "1") return teammateDry.tools ? teammateDry.tools.includes(tool) : null;
       const listed = await (callHost("tools", {}, hostCtx(owner)) as Promise<{ tools?: MachineTool[] }>).then((r) => r.tools ?? null, () => null);
       const t = listed?.find((x) => x.tool === tool);
-      return listed ? !!t?.path && t.loggedIn !== false : null;
+      // Not known yet whether it is signed in: not known.
+      return listed ? (t?.path ? t.loggedIn : false) : null;
     };
     /** Short rate limits a lane rode out by waiting, by session and lane: when each retry was set, to give up after a few. */
     const retried = new Map<string, number[]>();
@@ -5572,13 +5694,16 @@ export async function createApp(o: AppOptions) {
      * limit waited out, an error tried again). Not when it ran or the person wrote on the lane since: what it was to carry on is
      * in hand already (2026-10-28 audit: a retry fired over a turn the person had started).
      */
+    const sweepAsk = async (sid: string, lane: string) => ((p) => (p ? crewSwitch.resumed(p.id, { sid, lane }) : undefined))(await placeOf(sid, lane));
     teamResume = async (sid, lane, seq) => {
       const [state, events] = await Promise.all([store.state(sid), store.events(sid)]);
       if (lane !== MAIN_LANE && !state.lanes.some((l) => l.id === lane)) return false;
-      if (events.some((e) => e.seq > seq && (e.lane ?? MAIN_LANE) === lane && (e.body.type === "run.started" || (e.body.type === "instruction" && e.actor.kind === "human")))) {
+      if (events.some((e) => e.seq > seq && (((e.lane ?? MAIN_LANE) === lane && (e.body.type === "run.started" || (e.body.type === "instruction" && e.actor.kind === "human"))) || (e.body.type === "teammate.switched" && e.body.lane === lane && !e.body.quiet)))) {
         await store.append(sid, FRIDAY_SAYS, { type: "resume.cancelled", why: "It carried on meanwhile." }, { lane });
         return false;
       }
+      // An ask to go on with a fallback, never answered: over, now that its own tool takes the turn (crew-switch.ts).
+      if (state.switchAsks?.[lane]) await sweepAsk(sid, lane);
       const end = events.findLast((e) => e.seq < seq && (e.lane ?? MAIN_LANE) === lane && e.body.type === "run.ended");
       const err = end?.body.type === "run.ended" ? end.body.error : undefined;
       const text = limitHit(err, end?.ts)
@@ -5589,7 +5714,8 @@ export async function createApp(o: AppOptions) {
       // What it was doing, said again: an error can take the tool's conversation with it, and "carry on" then means nothing.
       const task = events.findLast((e) => e.seq < seq && (e.lane ?? MAIN_LANE) === lane && e.body.type === "instruction" && !e.body.approval && !e.body.keepGoing && (e.actor.kind === "human" || e.body.mesh?.kind === "task" || !!e.body.mesh?.board));
       const what = !limitHit(err, end?.ts) && task?.body.type === "instruction" ? `\n\nThe task it was on (${task.actor.name}): ${task.body.text.trim().replace(/\s+/g, " ").slice(0, 700)}` : "";
-      return tellTeammate(sid, lane, `${text}${what}`, { hop: 1, ownTurn: true });
+      if (!(await tellTeammate(sid, lane, `${text}${what}`, { hop: 1, ownTurn: true }))) throw new Error("it couldn't be sent");
+      return true;
     };
 
     /** The brief over [since, until] across every place the team works (team-away.ts teamBrief). */
@@ -5650,7 +5776,7 @@ export async function createApp(o: AppOptions) {
       if (!had)
         for (const p of await placesNow()) {
           const events = await store.events(p.sid).catch(() => null);
-          const held = events ? Object.values(p.lanes).filter((l) => heldByPerson(events, l)) : [];
+          const held = events ? Object.values(p.lanes).filter((l) => heldByPerson(events, l) || stoppedByPerson(events, l)) : [];
           if (held.length) await store.append(p.sid, FRIDAY_SAYS, { type: "holds.lifted", lanes: held, why: "The person is away: the crew carries on by itself." }, { lane: MAIN_LANE }).catch(() => undefined);
         }
       await repump();
@@ -5800,7 +5926,9 @@ export async function createApp(o: AppOptions) {
       if (end.body.outcome === "error") {
         // One rule for every session (recovery.ts): never a lane the person stopped, a flagged turn, a limit or a sign-in.
         const r = retryAfterError(events, lane, end, { by: FRIDAY_SAYS.id, scaleMs: teammateDry.retryMs ?? 60_000 });
-        if (r.retry) await scheduleTeamResume(sid, lane, r.at);
+        // A model its fallback doesn't have: put on that tool's default and told already (crew-switch.ts wrongModel), not tried again as it was.
+        const mate = badModel(end.body.error) ? await placeOf(sid, lane).then((p) => (p ? teammates.get(p.id) : null)) : null;
+        if (r.retry && !mate?.switched) await scheduleTeamResume(sid, lane, r.at);
         return;
       }
       const a = await teammates.away();
@@ -5957,7 +6085,7 @@ export async function createApp(o: AppOptions) {
       // Old holds lifted here, as away mode does: one left on would keep the room idle.
       const place = (await placesNow()).find((p) => p.sid === sid);
       const events = await store.events(sid).catch(() => null);
-      const held = place && events ? Object.values(place.lanes).filter((l) => heldByPerson(events, l)) : [];
+      const held = place && events ? Object.values(place.lanes).filter((l) => heldByPerson(events, l) || stoppedByPerson(events, l)) : [];
       if (held.length) await store.append(sid, FRIDAY_SAYS, { type: "holds.lifted", lanes: held, why: "The room runs on its own." }, { lane: MAIN_LANE });
       // The lead starts on it now, unless it is at work already (then its next turn carries the rules).
       const lead = await leadIn(sid);
@@ -6261,19 +6389,25 @@ export async function createApp(o: AppOptions) {
         const state = await store.state(p.sid).catch(() => null);
         if (!state) continue;
         for (const [id, lane] of Object.entries(p.lanes)) {
-          if (runOf(state, lane).status !== "running") continue;
+          const running = runOf(state, lane).status === "running";
+          if (!running && !state.resumes[lane]) continue;
           const r = await core.handle(p.sid, by, { type: "run.pause", lane });
           const name = list.find((t) => t.id === id)?.name;
-          if (r.ok && name && !stopped.includes(name)) stopped.push(name);
+          if (running && r.ok && name && !stopped.includes(name)) stopped.push(name);
         }
+        // The idle ones too: a message held for one, a wake or a report is Friday's, and starts nobody after a person's Stop.
+        const lanes = Object.values(p.lanes);
+        if (by.id !== FRIDAY_SAYS.id && lanes.length) await store.append(p.sid, { ...by, kind: "human" }, { type: "crew.stopped", lanes, all: true }, { lane: MAIN_LANE });
       }
       // And each coding session a mate was brought into (C-009).
       for (const v of await visits.all()) {
         const state = await store.state(v.sid).catch(() => null);
-        if (!state || runOf(state, v.lane).status !== "running") continue;
-        const r = await core.handle(v.sid, by, { type: "run.pause", lane: v.lane });
+        if (!state) continue;
+        const running = runOf(state, v.lane).status === "running";
+        const r = running || state.resumes[v.lane] ? await core.handle(v.sid, by, { type: "run.pause", lane: v.lane }) : { ok: false };
+        if (by.id !== FRIDAY_SAYS.id) await store.append(v.sid, { ...by, kind: "human" }, { type: "crew.stopped", lanes: [v.lane], all: true }, { lane: MAIN_LANE });
         const name = list.find((t) => t.id === v.mate)?.name;
-        if (r.ok && name && !stopped.includes(name)) stopped.push(name);
+        if (running && r.ok && name && !stopped.includes(name)) stopped.push(name);
       }
       return stopped;
     };
@@ -6579,6 +6713,7 @@ export async function createApp(o: AppOptions) {
         return requestApp(place ? await teammates.get(place.id) : null, args);
       },
     };
+    if (mailbox) mesh.outgoing = outgoingTools({ box: mailbox, appsOf: appsOnLane({ placeOf, teammates }) });
     // A crew mate's goals (goal-tool.ts; Arun, 2026-11-30: "truly enhance capabilities of these crew mates"): kept as its page keeps
     // them (MateGoals.tsx), checked by the same clock as its routines (runCheckIns). Who may change them is who may change its
     // routines; its readings and steps are its own to keep.
@@ -6623,6 +6758,10 @@ export async function createApp(o: AppOptions) {
         return { output: [answer.output, ...left].filter(Boolean).join("\n") };
       },
     };
+    let crewSwitch: CrewSwitch<Teammate>;
+    /** A coding tool's usage windows on the person's computer, and whether it is paid for by use (windowsFor). */
+    let usageOf: (tool: EngineTool) => Promise<{ windows: ToolWindow[]; metered?: boolean }> = async () => ({ windows: [] });
+    const crewOwner = async () => ((team) => (team ? store.state(team).then(ownerIn) : null))(await teammates.team());
     mesh.teamSwitch = async (sid, lane) => {
       const place = await placeOf(sid, lane);
       if (!place) return false;
@@ -6638,6 +6777,7 @@ export async function createApp(o: AppOptions) {
       // (backAt), rather than the same turn tried again on the same signed-out tool (crew log audit, 2026-12-16: 33 retries on 12-03,
       // none handed on).
       const out = signedOut(end.body.error);
+      if (by && !out && (await crewSwitch.wrongModel(place.id, { sid, lane }, end))) return true;
       if (!by || (!out && !limitHit(end.body.error, end.ts))) return false;
       if (out && (await toOtherAccount(sid, lane, place, by, end.seq, events, state))) return true;
       // The account's allowance spent switches it; a limit gone in a minute (a per-minute 429, "too many requests") is waited out
@@ -6654,42 +6794,7 @@ export async function createApp(o: AppOptions) {
         }
         hit = { resetsAt: null };
       }
-      // The tool this lane's run was on: the one that ran out.
-      const ran = state.engines[lane]?.tool;
-      const switched = await teammates.locked(`t:${place.id}`, async () => {
-        const t = await teammates.get(place.id);
-        // Put on its own model meanwhile: nothing to switch (see above).
-        if (!t || t.tool === "friday") return false;
-        let next: Teammate & { tool: EngineTool } = { ...t, tool: t.tool };
-        if (ran === t.tool) {
-          // The tool it is on ran out, its own or a fallback: the next of its fallbacks in its order (teammates.ts backupsOf), never
-          // one this computer doesn't have ready (2026-10-27 audit: the lane was left with no tool at all), never back round to one
-          // that ran out already. None left: the usual hand-on follows.
-          const chain = backupsOf(t);
-          const after = t.switched ? chain.slice(chain.indexOf(t.tool) + 1) : chain;
-          let to: EngineTool | null = null;
-          for (const c of after) if ((await toolReady(by, c)) !== false) (to ??= c);
-          if (!to) return false;
-          // Ask first: held until the person says, with nothing handed on meanwhile (Arun, 2026-11-15: "ask before switching").
-          if (t.onLimit === "ask") {
-            await teammates.put({ ...t, switchAsk: { to, from: t.tool, sid, lane, endSeq: end.seq, resetsAt: hit.resetsAt ?? null, at: Date.now() } });
-            // Never answered: it carries on on its own tool once the limit lifts, rather than waiting on the ask for good (crew review,
-            // 2026-12-01). A switch said yes to meanwhile has run by then, and the resume is spent on nothing (teamResume).
-            const now = Date.now();
-            await scheduleTeamResume(sid, lane, hit.resetsAt && hit.resetsAt > now && hit.resetsAt < now + 8 * 86_400_000 ? hit.resetsAt + 60_000 : now + 60 * 60_000);
-            return true;
-          }
-          const backup = onBackup(t, hit.resetsAt ?? null, Date.now(), to);
-          if (!backup) return false;
-          next = backup;
-          await teammates.put(next);
-        } else if (!t.switched || ran !== t.switched.from) {
-          // A lane on something else is left to the usual hand-on.
-          return false;
-        }
-        return carryOn(sid, lane, place.keepAs, by, t, next, end.seq, events, state);
-      });
-      return switched;
+      return crewSwitch.ranOut(place.id, { sid, lane }, end, out ? "signedOut" : "limit", hit.resetsAt ?? null);
     };
     /**
      * A crew mate whose tool says it isn't signed in carries on as another of the person's accounts for that tool, signed in on the
@@ -6703,8 +6808,9 @@ export async function createApp(o: AppOptions) {
         const tool = t.tool;
         const rows = await hostAccounts(by, tool);
         const to = rows ? accountToFallTo(rows, t.account) : null;
-        const next = to ? onOtherAccount(t, to) : null;
-        if (!rows || !to || !next) return false;
+        const other = to ? onOtherAccount(t, to) : null;
+        if (!rows || !to || !other) return false;
+        const next: Teammate = accountOut(rows, t.account) ? { ...other, switched: { ...other.switched!, outSeen: true } } : other;
         await teammates.put(next);
         const keep = place.keepAs ? { lane, keepAs: place.keepAs } : undefined;
         if (!(await restartLane(sid, by, next, lane, keep))) {
@@ -6723,57 +6829,30 @@ export async function createApp(o: AppOptions) {
       if (process.env.FRIDAY_TEAMMATES_DRY === "1") return teammateDry.accounts?.[tool] ?? null;
       return (callHost("accounts", { tool }, hostCtx(by)) as Promise<{ accounts?: Partial<Record<AccountTool, AccountRow[]>> }>).then((r) => r.accounts?.[tool] ?? null, () => null);
     };
-    /**
-     * A lane onto the tool a crew mate switched to, and it told where it was: the switch on its own, or the one the person said yes
-     * to. A start that fails puts the record back and its own tool on the lane again.
-     */
-    const carryOn = async (sid: string, lane: string, keepAs: string | undefined, by: { id: string; name: string }, t: Teammate, next: Teammate & { tool: EngineTool }, endSeq: number, events: SessionEvent[], state: SessionState): Promise<boolean> => {
-      const place = { keepAs };
-      const end = { seq: endSeq };
-      {
-        // This lane, now idle on its limit, onto the backup. A start that fails puts the record back and its own tool on the lane
-        // again, rather than leaving the lane with none (2026-10-27 audit), and the usual hand-on follows.
-        if (!(await restartLane(sid, by, next, lane, place.keepAs ? { lane, keepAs: place.keepAs } : undefined))) {
-          if (next.switched !== t.switched) {
-            await teammates.put(t);
-            await restartLane(sid, by, t, lane, place.keepAs ? { lane, keepAs: place.keepAs } : undefined);
-          }
-          return false;
-        }
-        // Its other lanes follow when idle; one mid-run carries on where it is, and switches when it too ends on the limit.
-        if (next.switched !== t.switched) for (const l of await lanesOfMate(next)) if (!(l.sid === sid && l.lane === lane) && !l.busy) await restartLane(l.sid, by, next, l.lane, l.at);
-        // Signed out, not out of usage (crew-8): said as that, in the line and to the tool it goes on with.
-        const ended = events.find((e) => e.seq === end.seq)?.body;
-        const out = ended?.type === "run.ended" && signedOut(ended.error);
-        await store.append(sid, FRIDAY_SAYS, { type: "teammate.switched", name: t.name, lane, from: next.switched!.from, to: next.tool, until: next.switched!.until, ...(out ? { signedOut: true as const } : {}) });
-        // It carries on: a new tool is a new conversation, so it is given the record of what it did. As the turn that ran out,
-        // agent steps and all, not a new start (behindRun).
-        await tellTeammate(sid, lane, backupText(t.tool as EngineTool, next.tool, handoffBrief(events, lane, end.seq), out ? "signedOut" : "limit"), { hop: hopBehind(state, events, lane) });
-        return true;
-      }
-    };
-    answerSwitch = (id, go) =>
-      teammates.locked(`t:${id}`, async () => {
-        const t = await teammates.get(id);
-        const ask = t?.switchAsk;
-        if (!t || !ask) return "Nothing waits on that any more.";
-        const kept: Teammate = { ...t, switchAsk: undefined };
-        if (!go) {
-          await teammates.put(kept);
-          // It waits for its own tool: the turn goes again once the limit lifts, when the tool said when.
-          if (ask.resetsAt) await scheduleTeamResume(ask.sid, ask.lane, ask.resetsAt + 60_000);
-          return null;
-        }
-        const by = ownerIn(await store.state(ask.sid));
-        if (!by) return "That chat has nobody to run it for.";
-        if ((await toolReady(by, ask.to)) === false) return (await teammates.put(kept), `${ENGINE_NAMES[ask.to]} isn't ready on this computer.`);
-        const next = onBackup(kept, ask.resetsAt, Date.now(), ask.to);
-        if (!next) return (await teammates.put(kept), "There is nothing to switch to.");
-        await teammates.put(next);
-        const [events, state] = await Promise.all([store.events(ask.sid), store.state(ask.sid)]);
-        const ok = await carryOn(ask.sid, ask.lane, (await placeOf(ask.sid, ask.lane))?.keepAs, by, kept, next, ask.endSeq, events, state);
-        return ok ? null : `${ENGINE_NAMES[ask.to]} didn't start. ${t.name} is back on ${ENGINE_NAMES[ask.from]}.`;
-      });
+    /** Its moves to a fallback and back into its work (crew-switch.ts): out of usage, at the mark it stops at, signed out, or the person's yes. */
+    crewSwitch = new CrewSwitch<Teammate>({
+      get: (id) => teammates.get(id),
+      put: (t) => teammates.put(t),
+      locked: (id, fn) => teammates.locked(`t:${id}`, fn),
+      events: (sid) => store.events(sid),
+      state: (sid) => store.state(sid),
+      append: (sid, by, body, lane) => store.append(sid, by, body, { lane }),
+      lanes: lanesOfMate,
+      ready: async (_t, tool) => ((by) => (by ? toolReady(by, tool) : null))(await crewOwner()),
+      // And what any of the crew was last told of that tool's plan: the computer isn't asked while a limit is a minute old.
+      usage: async (t, tool) => {
+        const [now, last] = await Promise.all([usageOf(tool), lanesOfMate(t).then((l) => lastRead(hub.plans, store, l, tool))]);
+        return { ...now, windows: [...now.windows, ...last] };
+      },
+      hold: async (t) => crewBudget.hold(t, await lanesOfMate(t)),
+      restart: async (sid, t, lane, at) => ((by) => (by ? restartLane(sid, by, t, lane, at) : false))(ownerIn(await store.state(sid))),
+      tell: tellTeammate,
+      resume: scheduleTeamResume,
+      hop: (state, events, lane) => hopBehind(state, events, lane),
+      wake: (sid, lane) => bus.wake(sid, lane),
+    });
+    answerSwitch = (id, go, pick) => crewSwitch.answer(id, go, pick);
+    sweepSwitch = (id, o) => crewSwitch.sweep(id, o);
     // Back on its own tool, account, model and effort once that limit lifts (or five hours on, when it never said), and only when
     // none of its lanes is mid-run, so no turn is cut off: checked each minute, one pass at a time.
     let backing = false;
@@ -6784,8 +6863,12 @@ export async function createApp(o: AppOptions) {
           if (!by) return;
           // Off a signed-out account: back once that account is signed in again, looked at from a couple of minutes on (crew-accounts.ts).
           const due = async (sw: NonNullable<Teammate["switched"]>) =>
-            sw.signedOut ? Date.now() - sw.at >= LOOK_BACK_MS && hasAccounts(sw.from) && mayGoBack((await hostAccounts(by, sw.from)) ?? [], sw.fromAccount) : backAt(sw) <= Date.now();
+            sw.signedOut ? Date.now() - sw.at >= LOOK_BACK_MS && hasAccounts(sw.from) && (sw.outSeen || backAt(sw) <= Date.now()) && mayGoBack((await hostAccounts(by, sw.from)) ?? [], sw.fromAccount) : backAt(sw) <= Date.now();
           for (const t of await teammates.list()) {
+            // "Signed in" from an account just turned away is no news: back once it was seen signed out and in since, else in hours. Else
+            // it went back and forth between two such accounts, a turn each, every few minutes (2026-12-25).
+            const sw = t.switched;
+            if (sw?.signedOut && !sw.outSeen && hasAccounts(sw.from) && accountOut((await hostAccounts(by, sw.from)) ?? [], sw.fromAccount)) await teammates.locked(`t:${t.id}`, async () => ((c) => (c?.switched?.at === sw.at ? teammates.put({ ...c, switched: { ...c.switched, outSeen: true } }) : undefined))(await teammates.get(t.id)));
             if (!t.switched || !(await due(t.switched))) continue;
             await teammates.locked(`t:${t.id}`, async () => {
               const cur = await teammates.get(t.id);
@@ -6814,13 +6897,14 @@ export async function createApp(o: AppOptions) {
                 const end = events.findLast((e) => (e.lane ?? MAIN_LANE) === l.lane && (e.body.type === "run.ended" || e.body.type === "run.started"));
                 // Something queued behind it since: the turn that ran out goes back at the front of the queue, its own words, ahead
                 // of what came after it, rather than dropped (Arun, 2026-11-16: "it will work in order ... and nothing gets skipped").
-                if (st && end?.body.type === "run.ended" && end.body.outcome === "error" && limitHit(end.body.error, end.ts) && pendingFor(st, l.lane).length) {
+                const stopped = end?.body.type === "run.ended" && end.body.outcome === "error" && (!!limitHit(end.body.error, end.ts) || signedOut(end.body.error)) && !calledOff(events, l.lane, end.seq);
+                if (st && end && stopped && pendingFor(st, l.lane).length) {
                   const start = events.findLast((e) => e.seq < end.seq && (e.lane ?? MAIN_LANE) === l.lane && e.body.type === "run.started");
                   const given = events.filter((e) => e.seq > (start?.seq ?? end.seq) && e.seq < end.seq && (e.lane ?? MAIN_LANE) === l.lane && e.body.type === "instructions.delivered").flatMap((e) => (e.body.type === "instructions.delivered" ? e.body.seqs : []));
                   const first = start?.body.type === "run.started" ? [start.body.causedBy] : [];
                   const again = [...new Set([...first, ...given])].filter((q) => ((x) => x?.body.type === "instruction" && !x.body.approval && !x.body.keepGoing)(events.find((e) => e.seq === q)));
                   if (again.length) await store.append(l.sid, FRIDAY_SAYS, { type: "instructions.requeued", seqs: again }, { lane: l.lane });
-                } else if (st && end?.body.type === "run.ended" && end.body.outcome === "error" && limitHit(end.body.error, end.ts) && !pendingFor(st, l.lane).length) {
+                } else if (st && end && stopped) {
                   // A resume set for its backup's reset is overtaken: it goes now.
                   if ((st.resumes[l.lane]?.at ?? 0) > Date.now()) await store.append(l.sid, FRIDAY_SAYS, { type: "resume.cancelled", why: "Back on its own tool." }, { lane: l.lane });
                   const start = events.findLast((e) => e.seq < end.seq && (e.lane ?? MAIN_LANE) === l.lane && e.body.type === "run.started");
@@ -6832,6 +6916,8 @@ export async function createApp(o: AppOptions) {
               }
             });
           }
+          // Work that stopped with nothing to carry it on, and work held at its mark (crew-switch.ts).
+          if (!(await teammates.paused())) for (const t of await teammates.list()) await crewSwitch.sweep(t.id).catch((e) => closingOr("[teammates] sweep", e));
     };
     teamTimers.push(
       setInterval(() => {
@@ -7282,15 +7368,17 @@ export async function createApp(o: AppOptions) {
      */
     const heldHash = `${o.prefix}crew-held`;
     let windowsRead: { at: number; v: Promise<ToolOption[]> } | null = null;
-    const windowsFor = async (t: Teammate): Promise<ToolWindow[]> => {
-      if (t.tool === "friday") return [];
+    const windowsFor = async (t: Pick<Teammate, "tool">): Promise<ToolWindow[]> => (t.tool === "friday" ? [] : (await usageOf(t.tool)).windows);
+    /** In a dry run its tools are on a plan, but those a test says are paid for by use, or that can't be said of (null). */
+    const dryMeter = (tool: EngineTool): { metered?: boolean } => (process.env.FRIDAY_TEAMMATES_DRY !== "1" || teammateDry.metered === null ? {} : { metered: !!teammateDry.metered?.includes(tool) });
+    usageOf = async (tool) => {
       // Tests stand a plan's windows in here (e2e/local-crew-wave5.spec.ts): {"claude":[{kind,usedPercent,resetsAt}]}.
-      if (process.env.FRIDAY_TEST_WINDOWS) return ((JSON.parse(process.env.FRIDAY_TEST_WINDOWS) as Record<string, ToolWindow[]>)[t.tool] ?? []).map((w) => ({ ...w, ...(w.resetsAt && w.resetsAt < 0 ? { resetsAt: Math.round(Date.now() / 1000) - w.resetsAt } : {}) }));
-      const team = await teammates.team();
-      const owner = team ? ownerIn(await store.state(team)) : null;
-      if (!owner) return [];
+      if (process.env.FRIDAY_TEST_WINDOWS) return { windows: ((JSON.parse(process.env.FRIDAY_TEST_WINDOWS) as Record<string, ToolWindow[]>)[tool] ?? []).map((w) => ({ ...w, ...(w.resetsAt && w.resetsAt < 0 ? { resetsAt: Math.round(Date.now() / 1000) - w.resetsAt } : {}) })), ...dryMeter(tool) };
+      const owner = process.env.FRIDAY_TEAMMATES_DRY === "1" ? null : await crewOwner();
+      if (!owner) return { windows: [], ...dryMeter(tool) };
       if (!windowsRead || Date.now() - windowsRead.at > 60_000) windowsRead = { at: Date.now(), v: toolOptionsFor(owner.id).catch(() => []) };
-      return (await windowsRead.v).find((x) => x.tool === t.tool)?.windows ?? [];
+      const it = (await windowsRead.v).find((x) => x.tool === tool);
+      return { windows: it?.windows ?? [], ...(it?.metered === undefined ? {} : { metered: it.metered }) };
     };
     /** Work kept under its key: a wake held again before it ran keeps the news of both (mergeHeld). */
     const keepHeld = async (held: Held): Promise<void> => {
@@ -7327,13 +7415,23 @@ export async function createApp(o: AppOptions) {
       releasing = true;
       try {
         const team = await teammates.team();
+        if (!team) return;
         for (const h of dueHeld(await heldAll(), now)) {
           await redis.hdel(heldHash, heldKey(h));
-          const t = await teammates.get(h.mate);
-          if (!t || !team) continue;
-          const c = t.checkins?.find((x) => x.id === h.id);
-          if (h.kind === "goal") await tellTeammate(team, t.lane, h.ask, { ownTurn: true }).catch((e) => closingOr("[scheduler] goal", e));
-          else if (c && !c.off) await runRoutine(t, c, undefined, h.ask).catch((e) => closingOr("[scheduler] routine", e));
+          try {
+            const t = await teammates.get(h.mate);
+            const c = t?.checkins?.find((x) => x.id === h.id);
+            if (!t) continue;
+            if (h.kind === "goal") {
+              if (!(await tellTeammate(team, t.lane, h.ask, { ownTurn: true }))) throw new Error("it couldn't be sent");
+            } else if (c && !c.off) await runRoutine(t, c, undefined, h.ask);
+          } catch (e) {
+            // Not lost: back on the list, as a wake that failed is (tickWakes).
+            const meanwhile = await redis.hget(heldHash, heldKey(h)).then((r) => (r ? (JSON.parse(r) as Held) : null)).catch(() => null);
+            const again = againHeld(h, now, meanwhile);
+            if (again) await redis.hset(heldHash, heldKey(h), JSON.stringify(again)).catch(() => {});
+            closingOr(`[scheduler] ${h.kind}${again ? "" : ", let go"}`, e);
+          }
         }
       } finally {
         releasing = false;
@@ -7495,6 +7593,11 @@ export async function createApp(o: AppOptions) {
     // Their notes: who each is, its role and the team, read fresh for every turn (EngineHub.withAgent).
     // A teammate's memory (teammates.ts MEMORY_FILE), read fresh each turn: up to a page, past that its newest page and a word to
     // tidy it (memoryText); nothing when there is none yet.
+    /** What every crew mate knows (crew-facts.ts). */
+    const facts = crewFacts({ redis, prefix: o.prefix });
+    /** Other people are in this session: what the crew knows about its person isn't read, said or changed there. */
+    const othersIn = async (sid: string) => Object.keys((await store.state(sid).catch(() => null))?.members ?? {}).length > 1;
+    const crewPart = async (sid: string) => ({ key: "crew", text: (await othersIn(sid)) ? "" : crewFactsNote(await facts.list()) });
     const memoryOf = (t: Teammate) => readFile(path.join(t.folder, MEMORY_FILE), "utf8").then(memoryText, () => "");
     /**
      * Back on its own tool, what it did on its backup meanwhile (runBack), with the first turn there since: its own tool's
@@ -7524,6 +7627,30 @@ export async function createApp(o: AppOptions) {
       return [...(a ? [{ key: "away", text: awayNote(a.until), always: true as const }] : []), ...(sr ? [{ key: "selfrun", text: selfRunNote(sr.goal, lane === lead), always: true as const }] : [])];
     };
     /** The teammate on a lane of the team or one of its rooms, its note there, and what leads its turn: null for any other lane. */
+    /**
+     * What leads the turn it is about to take, from what the person said (mate-first.ts): its job on its first, and a word to offer a
+     * routine for something they keep asking the crew for. And what every mate knows (crew-facts.ts).
+     */
+    const leadPart = async (sid: string, lane: string, t: Teammate, list: Teammate[]): Promise<MateNote["preamble"]> => {
+      const said = (e: SessionEvent) => (e.body.type === "instruction" && e.actor.kind === "human" && !e.body.approval ? e.body.text : "");
+      const events = await store.events(sid).catch(() => [] as SessionEvent[]);
+      const here = events.filter((e) => (e.lane ?? MAIN_LANE) === lane);
+      const now = Date.now();
+      const first = t.hired && sid === (await teammates.team()) && !here.some((e) => e.body.type === "run.ended" && e.body.outcome !== "error");
+      let again = "";
+      // The turn's own ask is the last thing said to it, when that was the person.
+      const ask = here.findLast((e) => e.body.type === "instruction");
+      // Only for a short ask, which most are not: the other rooms are read for nothing else.
+      if (!first && ask && askWords(said(ask)).length) {
+        const rooms = (await teammates.sessions()).filter((x) => x !== sid);
+        const all = [...events, ...(await Promise.all(rooms.map((r) => store.events(r).catch(() => [] as SessionEvent[])))).flat()];
+        const before = all.filter((e) => e !== ask && now - e.ts < REPEAT_WINDOW_MS && said(e)).map((e) => ({ text: said(e), ts: e.ts }));
+        const had = list.flatMap((x) => [...(x.checkins ?? []).map((c) => `${c.name ?? ""} ${c.text}`), ...(x.suggestions ?? []).filter((g) => (g.kind === "routine" || g.kind === "wake") && now - g.at < REPEAT_WINDOW_MS).map((g) => g.line)]);
+        const a = askedAgain(said(ask), before, had, now);
+        if (a) again = againNote(a);
+      }
+      return [await crewPart(sid), { key: "first", text: first ? firstNote(t.role || (ask ? said(ask) : "")) : "" }, { key: "again", text: again }];
+    };
     const noteOn = async (sid: string, lane: string): Promise<({ t: Teammate } & MateNote) | null> => {
       const list = await teammates.list();
       const team = await teammates.team();
@@ -7537,7 +7664,7 @@ export async function createApp(o: AppOptions) {
         // team room be able to get info from all of the other rooms that are currently running too"): with the turn, when it
         // changes, not in the note.
         const rooms = await roomsBrief(list);
-        return { t, note: teammateNote(t, list, undefined, m.memory, copies.get(t.id)), preamble: [{ key: "rooms", text: rooms ? `[Friday] ${rooms}` : "" }, { key: "goals", text: goalsNow(t.goals) }, ...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }, { key: "day", text: await dayBriefFor(t, sid, lane) }, ...(await awayPart(sid, lane))] };
+        return { t, note: teammateNote(t, list, undefined, m.memory, copies.get(t.id)), preamble: [{ key: "rooms", text: rooms ? `[Friday] ${rooms}` : "" }, { key: "goals", text: goalsNow(t.goals) }, ...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }, { key: "day", text: await dayBriefFor(t, sid, lane) }, ...(await leadPart(sid, lane, t, list)), ...(await awayPart(sid, lane))] };
       }
       // In a coding session it was brought into (crew-code.ts): its role and memory, the session and who else is there.
       const v = await visits.get(sid, lane);
@@ -7549,7 +7676,7 @@ export async function createApp(o: AppOptions) {
         const e = st?.engines[lane];
         const m = await memoryAsOf(sid, lane, t);
         const note = visitNote(t, runsOnName(t), { title: st?.title || "Untitled", with: others, ...(v.copy && e?.cwd ? { copy: { path: e.cwd, ...(e.branch ? { branch: e.branch } : {}) } } : {}) }, { file: path.join(t.folder, MEMORY_FILE), text: m.memory, how: onOwnModel(t) ? "Add to it with update_memory as you go" : "Add to it as you go" });
-        return { t, note, preamble: [...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }] };
+        return { t, note, preamble: [await crewPart(sid), ...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }] };
       }
       // In a room: who else is in it, besides who it is.
       const r = (await teammates.rooms()).find((x) => x.sid === sid);
@@ -7565,7 +7692,7 @@ export async function createApp(o: AppOptions) {
       const crewRoom = team && team !== sid ? `\n- The Crew room (session ${team}): the whole crew.` : "";
       // Its project, and this crew mate's own copy of it (room-project.ts): told when that changes.
       const project = r.project && !r.thread ? `[Friday] ${projectNote(r.project, await memberRepo(r.project, t))}` : "";
-      return { t, note, preamble: [{ key: "project", text: project }, { key: "rooms", text: rooms ? `[Friday] ${rooms}${crewRoom}` : "" }, { key: "goals", text: goalsNow(t.goals) }, { key: "elsewhere", text: await elsewhereBrief(t, sid) }, ...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }, ...(await awayPart(sid, lane))] };
+      return { t, note, preamble: [{ key: "project", text: project }, { key: "rooms", text: rooms ? `[Friday] ${rooms}${crewRoom}` : "" }, { key: "goals", text: goalsNow(t.goals) }, { key: "elsewhere", text: await elsewhereBrief(t, sid) }, ...memoryPart(m, t), { key: "back", text: (await backBrief(sid, lane)).trim() }, ...(await leadPart(sid, lane, t, list)), ...(await awayPart(sid, lane))] };
     };
     hub.teammate = async (sid, lane) => {
       const on = await noteOn(sid, lane);
@@ -7588,21 +7715,31 @@ export async function createApp(o: AppOptions) {
       return by?.actor.kind === "human";
     };
     mesh.leadNudges = async (sid) => !(await teammates.sessions()).includes(sid) || (!(await teammates.paused()) && (!!(await teammates.away?.().catch(() => null)) || (await askedForBoard(sid))));
+    const budgetPlaces = async (t: Teammate) => [...(await placesNow()).flatMap((p) => (p.lanes[t.id] ? [{ sid: p.sid, lane: p.lanes[t.id]! }] : [])), ...(await visits.ofMate(t.id)).map((v) => ({ sid: v.sid, lane: v.lane }))];
+    const markGate = new MarkGate(crewSwitch, {
+      state: (sid) => store.state(sid),
+      hold: async (t: Teammate) => crewBudget.hold(t, await budgetPlaces(t)),
+      paused: () => teammates.paused(),
+      wake: (sid, lane) => bus.wake(sid, lane),
+      failed: (e) => closingOr("[teammates] at its mark", e),
+    });
     hub.teamPaused = async (sid, lane, people, running) => {
       // A crew mate brought into a coding session (crew-code.ts) is held by Pause, a move to a host, its budget and hours like any
       // other of its places (C-009).
       if (!(await teammates.sessions()).includes(sid) && !(await visits.get(sid, lane))) return false;
       // The crew lives on another computer (crew-home.ts): nothing of it starts here, the person's own message included; it runs there.
       if (crewHome && !(await crewHome.runsHere())) return true;
+      const place = await placeOf(sid, lane);
+      const t = place && (await teammates.get(place.id));
+      // Its tool at the percent of its plan it stops at (crew-limits.ts): on to a fallback with what waits, the person's own message too.
+      if (t && (await markGate.leaving(t, sid, lane, people.length > 0, running))) return true;
       // The person's own message always goes through: the one person here is the crew's owner. Pause holds what waits, not a run.
       if (people.length) return false;
       if (!running && (await teammates.paused())) return true;
       // The room's self-run stopped on its budget (selfRunOff): what waits there stays waiting until the person is back in it.
       if (!running && (await redis.exists(spentKey(sid)))) return true;
       // Its budget spent or its hours over (team-budget.ts): it waits, saying why once; the re-pump starts it when that's over.
-      const place = await placeOf(sid, lane);
-      const t = place && (await teammates.get(place.id));
-      return !!t?.budget && crewBudget.gate(t, [...(await placesNow()).flatMap((p) => (p.lanes[t.id] ? [{ sid: p.sid, lane: p.lanes[t.id]! }] : [])), ...(await visits.ofMate(t.id)).map((v) => ({ sid: v.sid, lane: v.lane }))], sid, lane);
+      return !!t?.budget && crewBudget.gate(t, await budgetPlaces(t), sid, lane);
     };
     /**
      * A teammate's memory kept by Friday Code (teammates.ts teammateNote): its MEMORY.md, in its own folder, which its file tools
@@ -7659,6 +7796,7 @@ export async function createApp(o: AppOptions) {
       // On this computer a page on its own network may be read (private-net.ts); a hosted server reaches only the public internet.
       fetcher: mcpPrivateAllowed() ? fetch : publicFetch,
       memoryFile: MEMORY_FILE,
+      facts,
     }));
     if (hub.teammate) hub.teammate = know.withNote(hub.teammate);
     if (runtime.laneOwn) runtime.laneOwn = know.withOwn(runtime.laneOwn);
@@ -7732,6 +7870,8 @@ export async function createApp(o: AppOptions) {
       // Go ahead on an offer (mate-initiative.ts): its task started as a normal turn in the mate's own chat.
       goAhead: async (t, sg, at) => (crewInit ? crewInit.goAhead(t, sg, at) : "Starting work from an offer isn't set up here."),
       memoryFile: MEMORY_FILE,
+      facts,
+      othersIn,
     }));
     // A crew mate speaking first (spec 28, behaviour 1): its check-in by judgment, run on a slow timer and after a wake; offer_work is
     // its own tool for proposing work in a turn. Nothing here acts: Go ahead starts a normal turn, and only the person can say it.
@@ -7743,7 +7883,7 @@ export async function createApp(o: AppOptions) {
       place: async (t) => ((team) => (team && t.lane ? { sid: team, lane: t.lane, shared: false } : null))(await teammates.team()),
       read: async (t, since, shared) => {
         const team = await teammates.team();
-        const out: InitiativeInputs = { room: "", wakes: "", goals: "", routines: "", memory: "", apps: "" };
+        const out: InitiativeInputs = { room: "", wakes: "", goals: "", routines: "", memory: "", apps: "", crew: "" };
         const cut = (x: string, n: number) => (x.length > n ? `${x.slice(0, n - 1)}…` : x).replace(/\s+/g, " ").trim();
         if (team) {
           const events = await store.events(team).catch(() => [] as SessionEvent[]);
@@ -7761,6 +7901,21 @@ export async function createApp(o: AppOptions) {
           }
           out.room = [...new Set(room)].slice(-10).join("\n");
           out.wakes = [...new Set(wakes)].slice(-6).join("\n");
+          // The one that leads looks after the rest: nobody else says when one is stuck and the person isn't looking.
+          const state = shared ? null : await store.state(team).catch(() => null);
+          if (state && state.lead === t.lane)
+            out.crew = crewLines((await teammates.list()).filter((x) => x.id !== t.id && !!x.lane).map((x) => {
+              const run = runOf(state, x.lane);
+              const end = events.findLast((e) => (e.lane ?? MAIN_LANE) === x.lane && e.body.type === "run.ended")?.body;
+              const asked = run.status === "waiting_for_human" ? events.findLast((e) => (e.lane ?? MAIN_LANE) === x.lane && e.body.type === "agent.question")?.body : undefined;
+              const wait = state.approvals[x.lane];
+              return {
+                name: x.name,
+                ...(wait ? { waits: "an action it proposed" } : {}),
+                ...(asked?.type === "agent.question" ? { asks: cut(asked.question, 140) } : {}),
+                ...(run.status !== "running" && end?.type === "run.ended" && end.outcome === "error" ? { failed: cut(end.error ?? "it stopped", 120) } : {}),
+              };
+            }));
         }
         out.goals = (t.goals ?? []).filter((g) => !g.done && !g.off).slice(0, 6).map((g) => `${g.title}${g.due ? `, due ${g.due}` : ""}${g.readings.at(-1) ? `, last reading ${g.readings.at(-1)!.value}` : ""}`).join("\n");
         out.routines = (t.checkins ?? []).filter((c) => !c.off).flatMap((c) => ((r) => (r && r.state === "failed" ? [`${c.name || cut(c.text, 40)} failed: ${cut(r.reason ?? "it stopped", 100)}`] : []))(c.runs?.at(-1))).slice(0, 6).join("\n");
@@ -7778,6 +7933,7 @@ export async function createApp(o: AppOptions) {
                 if (!tool) continue;
                 const got = await slow(callConnectionTool(c.name, tool.name, presetArgs(preset, tool, preset === "event" ? "1440" : undefined, Date.now())));
                 if (got.isError) continue;
+                if (preset === "event") lines.unshift(...soonOf(appItems(got), Date.now()));
                 for (const i of appItems(got).slice(0, 8)) lines.push(`${preset === "email" ? "Inbox" : "Calendar"} (${c.name}): ${[i.title, i.from && `from ${i.from}`, i.start && `at ${i.start}`].filter(Boolean).join(", ")}`);
               }
             } catch {
@@ -8486,6 +8642,7 @@ export async function createApp(o: AppOptions) {
         return { config, bridge, linear, slack, projects };
       })()
     : null;
+  const chats = channels && chatApps({ ...channels, store, secret: o.secret, files, teammates, views: teammateViews, ...(crewHome ? { away: () => crewHome.elsewhere() } : {}) });
   // ── The app, for the agents in it (app-tools.ts) ─────────────────────────────────────────────────────────────────────
   // On this computer every coding tool, in any session, reaches the other sessions on this computer (Code, Work and the
   // team's), searches what was said in them, starts new ones, and makes and runs automations (Arun, 2026-10-27: "make the app
@@ -8973,7 +9130,7 @@ export async function createApp(o: AppOptions) {
     };
     // Spec 31 phase 3: groups of linked threads, Friday's tokenless watcher over them, and the person's say (group-wire.ts).
     mesh.sleep.bringing = (sid) => ["merging", "settling", "checking", "committing"].includes(combine.current(sid)?.state ?? "");
-    groups = groupWatch({ sleepers: (...a) => mesh.sleep.heard(...a), store, bus, core, redis, prefix: o.prefix, secret: o.secret, teammates, host: diveHost as never, outOf: (t) => outOfUsageAnywhere({ tool: t, hostId: "", account: undefined } as never), openThread, reopenThread, opening: (sid) => toolStarts.get(sid), closeLinked, commonDir, friday: FRIDAY_SAYS, checkAgreement });
+    groups = groupWatch({ sleepers: (...a) => mesh.sleep.heard(...a), later: (...a) => mesh.later(...a), store, bus, core, redis, prefix: o.prefix, secret: o.secret, teammates, host: diveHost as never, outOf: (t) => outOfUsageAnywhere({ tool: t, hostId: "", account: undefined } as never), openThread, reopenThread, opening: (sid) => toolStarts.get(sid), closeLinked, commonDir, friday: FRIDAY_SAYS, checkAgreement });
     // How many sessions and runs agents start in an hour (AGENT_STARTS_PER_HOUR), the sessions an agent started, which start no
     // more, and how much a tool may do (MODE_RANK) are the team's tool's too, said with the teammates above.
     const ownerOf = (s: SessionState) => ({ id: s.ownerId, name: s.members[s.ownerId]?.name ?? "" });
@@ -9138,7 +9295,9 @@ export async function createApp(o: AppOptions) {
             if (!title) return { output: "Give its new title.", isError: true };
             // Read before the write: the state may be the store's own, which the write brings up to date.
             const was = t.s.title;
-            await store.append(t.s.id, { id: me.id, name: me.name, kind: "human" }, { type: "session.updated", options: {}, title });
+            const kept = keepsName(await store.state(t.s.id));
+            if (kept) return { output: kept, isError: true };
+            await store.append(t.s.id, { id: me.id, name: me.name, kind: "human" }, { type: "session.updated", options: {}, title, by: "agent" });
             await store.append(sid, { id: "agent", name: asker, kind: "agent" }, { type: "thread.managed", sid: t.s.id, title, fromName: asker, action: "renamed", was }, { lane });
             // Its branch follows while it still has Friday's name for the old title and isn't pushed (core.branchFollows).
             await core.branchFollows(t.s.id, was, title, t.s.ownerId).catch((e) => console.error("[threads] branch follows", e));
@@ -9154,6 +9313,32 @@ export async function createApp(o: AppOptions) {
           if (action === "close") {
             // Only once nothing would be lost (Arun, 2026-12-15: "more management with the parent threads like closing threads"): its
             // work is in this thread's branch already (brought together, or it changed nothing), and it isn't working or being written in.
+            // Or its work thrown away, when the person said so (Arun, 2026-12-24: "close all of them and delete all of their work" was
+            // refused, and the agent went at the copies' files itself). Deleted as the person's own delete does it (removeSession): its
+            // branch stays, and what was never committed is saved and in Friday's trash for a week.
+            if (args.discard === true || args.discard === "true") {
+              const log = await store.events(sid);
+              const asked = saidThisTurn(log, lane);
+              if (!asked) return { output: `Only the person throws a thread's work away, and they haven't said to since your last turn. Leave "${t.s.title}" as it is and ask them.`, isError: true };
+              const there = (await store.events(t.s.id)).findLast((e) => e.body.type === "instruction" && e.actor.kind === "human");
+              if (there && there.ts > asked.ts) return { output: `The person wrote in "${t.s.title}" after they asked you, so it stays open. Ask them.`, isError: true };
+              const target = here.engines[lane]?.cwd ?? here.engines[MAIN_LANE]?.cwd ?? "";
+              // One that worked in this thread's own folder has no copy to take away: its changes are among this thread's.
+              const same = !!t.cwd && !!target && path.resolve(t.cwd) === path.resolve(target);
+              const branch = same ? "" : t.branch;
+              const merge = await combine.without(sid, t.s.id);
+              if (merge === "landing") return { output: `Friday is committing "${t.s.title}"'s work to your branch this moment. Once it has landed, undo that commit if the person wants it gone, then close the thread.`, isError: true };
+              await endSession(t.s.id, `Closed by ${asker} from "${here.title}"`);
+              await store.append(sid, { id: "agent", name: asker, kind: "agent" }, { type: "thread.managed", sid: t.s.id, title: t.s.title, fromName: asker, action: "closed", ...(same ? {} : { discarded: true as const }), ...(branch ? { note: `its branch ${branch} stays` } : {}) }, { lane });
+              const left = same
+                ? "It worked in this thread's own folder, so its changes are still here: undo them yourself if they should go too"
+                : "away" in t && t.away
+                  ? "Its copy is on another computer and isn't deleted from here"
+                  : !t.cwd
+                    ? "It had no copy of the code"
+                    : `Friday takes its copy away in a few seconds; what it hadn't committed is in Friday's trash for a week${branch ? `. Its branch ${branch} stays: if the person wants that gone too, delete it with git once the copy is gone` : ""}`;
+              return { output: `Closed "${t.s.title}"${same ? "" : " and threw its work away"}. ${left}.${merge ? " Friday was bringing threads together with it, and stopped: nothing from that landed. bring_together again for the ones to keep." : ""}` };
+            }
             if (t.writing) return { output: `The person is writing in "${t.s.title}", so it stays open.`, isError: true };
             // Only a turn under way counts: one stopped on an error, or paused, is closed like a finished one (Client speed, 2026-12-15).
             if (runOf(t.s, leadOf(t.s, MAIN_LANE)).status === "running") return { output: `"${t.s.title}" is working now: stop it first (action stop), or let it finish.`, isError: true };
@@ -9163,7 +9348,7 @@ export async function createApp(o: AppOptions) {
               const target = here.engines[lane]?.cwd ?? here.engines[MAIN_LANE]?.cwd ?? "";
               if (!target) return { output: "This thread has no folder to compare its work with, so it can't tell nothing would be lost.", isError: true };
               const w = t.cwd ? await workIn(t.cwd, target).catch((e: Error) => ({ in: false, why: e.message.slice(0, 160) })) : { in: true };
-              if (!w.in) return { output: `"${t.s.title}" has work that isn't in your branch yet (${w.why}). Bring it together first (bring_together), then close it.`, isError: true };
+              if (!w.in) return { output: `"${t.s.title}" has work that isn't in your branch yet (${w.why}). Bring it together first (bring_together), then close it. If the person told you to throw its work away, close it with discard: true; never delete its files yourself.`, isError: true };
             }
             // Unlinked from this thread's group by removeSession, as every deleted linked thread is.
             await endSession(t.s.id, `Closed by ${asker} from "${here.title}"`);
@@ -9171,8 +9356,9 @@ export async function createApp(o: AppOptions) {
             return { output: away?.ok ? `Closed "${t.s.title}": ${away.note}.` : `Closed "${t.s.title}": its work is in your branch${t.branch ? `, and its branch ${t.branch} stays in the repository` : ""}.` };
           }
           if (action === "hand_off") {
-            const note = arg("note").slice(0, 6000);
+            const note = arg("note");
             if (!note) return { output: "Say what to hand it: the note its agent gets.", isError: true };
+            if (note.length > 6000) return { output: tooLong(note.length, 6000), isError: true };
             const from: PeerNote = { fromSid: sid, fromTitle: here.title, fromLane: lane, fromName: asker, by: me };
             await store.append(t.s.id, { id: "agent", name: asker, kind: "agent" }, { type: "instruction", text: `${note}\n\n(Handed over by ${asker} from "${here.title}". When you're done or stuck, tell it with message_session, to "${sid}" and agent "${asker}".)`, interrupt: false, peer: from }, { lane: leadOf(t.s, MAIN_LANE) });
             void bus.wake(t.s.id, leadOf(t.s, MAIN_LANE));
@@ -9550,7 +9736,7 @@ export async function createApp(o: AppOptions) {
       await store.create(sid, t.title, owner, { webSearch: false, controlMode: "ask", mcp: true, model: "", ...(t.issue ? { issue: t.issue } : {}), ...(t.pr ? { pr: t.pr } : {}) }, LOCAL_WORKSPACE.id);
       await store.append(sid, { id: owner.id, name: owner.name, kind: "human" }, { type: "engine.expected", tool: t.tool, hostId: owner.id, hostName: owner.name });
       // The effort picked in the box, through the same check as any change of effort (as a session started from the page does).
-      if (t.effort && EFFORT_LEVELS[t.tool]?.includes(t.effort)) await core.handle(sid, owner, { type: "lane.effort", effort: t.effort });
+      if (takesEffort(t.tool, t.effort)) await core.handle(sid, owner, { type: "lane.effort", effort: t.effort });
       const invite = signInvite(o.secret, sid, "owner");
       // The account picked in the box, and no other: one that is gone here fails the start (accountParam), never runs on a different plan.
       const params = { sid, invite, actorToken: signActor(o.secret, sid, owner.id), tool: t.tool, mode: t.mode, handMode: t.mode, ...(t.fullAccess ? { fullAccess: true } : {}), ...(t.model ? { model: t.model } : {}), ...(t.account ? { account: t.account } : {}), cwd: t.folder };
@@ -9642,7 +9828,7 @@ export async function createApp(o: AppOptions) {
     // the lane, and the files its change touched, read here once for every place that shows the clip (clip-summary.ts).
     const [events, st] = await Promise.all([store.events(sid), store.state(sid)]);
     const summary = changeSummary(events, lane);
-    const changed = changedFiles(st.diffs?.[lane]?.files ?? []);
+    const changed = changedFiles((await workToShow(sid, lane))?.files ?? []);
     return { type: "proof.clip", page, file, durationMs: Math.max(0, Math.round(Number(b.durationMs) || 0)), ...(marks.length ? { marks } : {}), ...extra, ...(summary ? { summary } : {}), ...(changed.length ? { files: changed } : {}), by };
   };
   const clipKey = (sid: string) => `${o.prefix}today:clip:${sid}`;
@@ -9666,6 +9852,22 @@ export async function createApp(o: AppOptions) {
    * `key` is where Today keeps it (a queued task's chat) or null for a clip only the chat shows.
    */
   type ClipJob = { sid: string; lane: string; owner: { id: string; name: string }; folder: string; key: string | null; /** Pressed for (Record a proof clip): made whatever the mode, but off. */ asked?: boolean; /** A team's board finished: the lead sends it, saying what the team did. */ team?: { lead: string; name: string; summary: string; files: string[] }; /** A recording the proof model decided on (proof-offer.ts: pressed on the offer line, asked for in the message, or Record without asking): made in any kind of session, Never having been ruled out already. */ forced?: true };
+  /** The work of a lane a recording would be of, committed or not (proof-work.ts); for a thread that brought others' in, theirs too. */
+  const workToShow = async (sid: string, lane: string): Promise<ShownWork | null> => {
+    const events = await store.events(sid);
+    const own = shownWork(events, lane);
+    const into = lane === MAIN_LANE ? broughtIn(events) : null;
+    if (own || !into) return own;
+    const owner = (await store.state(sid)).ownerId;
+    const theirs = await Promise.all(
+      into.sids.map(async (k) => {
+        const st = await store.state(k).catch(() => null);
+        return st?.ownerId === owner ? shownWork(await store.events(k), driverLane(st)) : null;
+      }),
+    );
+    const files = [...new Map(theirs.flatMap((w) => w?.files ?? []).map((f) => [f.path, f])).values()];
+    return files.length ? { files, seq: into.seq } : null;
+  };
   const proveRun = async (j: ClipJob): Promise<void> => {
     // Off in Settings: nothing recorded (and nothing kept, so turning it back on later doesn't leave a hole saying why).
     // How the session takes clips: off records nothing; "when I ask" only what was asked for (j.asked: Record a proof clip); automatic,
@@ -9675,7 +9877,7 @@ export async function createApp(o: AppOptions) {
     // Pre-approved, or asked for (Test it); a queued task's own, for Today, either way: nobody was there to press anything.
     if (!j.asked && !j.key && mode !== "auto") return;
     if (!j.asked && !j.key && !(await redis.set(`${o.prefix}clip-recent:${j.sid}`, "1", "EX", AUTO_CLIP_GAP_S, "NX"))) return;
-    const k = j.key ?? `${o.prefix}clip-made:${j.sid}:${j.lane}:${(await store.state(j.sid)).diffs?.[j.lane]?.seq ?? 0}`;
+    const k = j.key ?? `${o.prefix}clip-made:${j.sid}:${j.lane}:${(await workToShow(j.sid, j.lane))?.seq ?? 0}`;
     // One clip a change: asked for again, it is made again (one that failed, or to see it once more); by itself, only once.
     if (j.asked) await redis.set(k, JSON.stringify({ making: true }), "EX", 8 * 24 * 3600);
     else if (!(await redis.set(k, JSON.stringify({ making: true }), "EX", 8 * 24 * 3600, "NX"))) return;
@@ -9693,8 +9895,7 @@ export async function createApp(o: AppOptions) {
     };
     try {
       const state = await store.state(j.sid);
-      const diff = state.diffs?.[j.lane];
-      const changed = diff ? [...diff.files] : [];
+      const changed = (await workToShow(j.sid, j.lane))?.files ?? [];
       if (!hasUiChange(changed)) return void (await redis.del(k));
       const owner = j.owner;
       const cwd = state.engines[j.lane]?.cwd || j.folder;
@@ -9829,6 +10030,55 @@ export async function createApp(o: AppOptions) {
       if (automated || crew || away) await proveRun(job(null));
     })().catch((e) => console.error("[clips]", e));
   };
+  // ── The Factory (spec 36, factory.ts): found work through the person's own lines, to a proven change ──────────────────────
+  const factoryUp: Promise<Factory> | null = shipDeps
+    ? startFactory({
+        ...factoryParts,
+        dir: path.join(path.dirname(o.dataDir ?? path.join(osHome(), ".friday", "uploads")), "factory"),
+        store, core, redis, prefix: o.prefix, workspaceId: LOCAL_WORKSPACE.id, me: prMe, host: prHost,
+        openFolder: shipDeps.openFolder, invite: shipDeps.invite,
+        startTool: (sid, owner, p) => startTool(sid, owner, p),
+        stopTool: async (sid, lane) => void (await callHost("stop", { sid, lane }, hostCtx(prMe()))),
+        efforts: stepEfforts,
+        clip: async (sid, lane, cwd) => {
+          const from = (await store.state(sid)).lastSeq;
+          await proveRun({ sid, lane, owner: prMe(), folder: cwd, key: null, asked: true, forced: true });
+          const said = (await store.events(sid, from)).findLast((e) => e.body.type === "proof.clip" || (e.body.type === "proof.status" && e.body.stage === "failed"))?.body;
+          return said?.type === "proof.clip" ? { file: said.file, src: `/api/sessions/${encodeURIComponent(sid)}/files/${encodeURIComponent(said.file)}?invite=${encodeURIComponent(shipDeps.invite(sid))}` } : { failed: said?.type === "proof.status" ? (said.why ?? "") : "" };
+        },
+        tools: shipDeps.readyTools,
+        projects: async () => (await prHost<{ projects: { path: string; name: string; isRepo?: boolean }[] }>("folders", {})).projects.filter((f) => f.isRepo !== false).map((f) => ({ folder: f.path, name: f.name })),
+        usage: () => prHost<Limits>("usage", {}),
+        usingIt: () => o.local?.atComputer?.() ?? false,
+        linear: () => {
+          const linear = channels?.linear;
+          const api = linear?.wakeApi();
+          return linear && api ? { gql: (q, v) => api.gql(q, v), ...(api.person ? { person: api.person } : {}), folderOf: async (key) => (await linear.ticket(key)).folder } : null;
+        },
+        ask: async (prompt, signal) => {
+          const ready = await shipDeps.readyTools();
+          const tool = ready.find((t) => cheapModel(t)) ?? ready[0];
+          if (!tool) throw new Error("No coding tool is ready here.");
+          const model = cheapModel(tool);
+          return ((await callHost("ask", { tool, system: "Answer with only what is asked for.", prompt, lean: true, ...(model ? { model } : {}) }, { ...hostCtx(prMe()), ...(signal ? { signal } : {}) })) as { text?: string }).text ?? "";
+        },
+        forget: (sid) => endSession(sid, "A past fix, tried and done."),
+        changed: () => appChanged("factory"),
+        log: (line) => console.log(line),
+      })
+    : null;
+  if (factoryUp) {
+    void factoryUp.then((f) => (factory = f)).catch((e) => closingOr("[factory]", e));
+    let begun = false;
+    const t = setInterval(() => {
+      // Once what was going when Friday closed is back in its threads: a step is then found where it was left.
+      if (!factory || closing || !broughtBack) return;
+      if (!begun) (begun = true), factory.begin();
+      void factory.tick();
+    }, Number(process.env.FRIDAY_FACTORY_MS) || 15_000);
+    t.unref();
+    teamTimers.push(t);
+  }
   if (later) clock.every("later", Number(process.env.FRIDAY_LATER_TICK_MS) || 15_000, tickLater);
   void tickLater().catch(() => {});
   /** A run's end: the automation's own run marked done or failed (and its owner told, if asked), and any automation watching the session started. */
@@ -10364,6 +10614,7 @@ export async function createApp(o: AppOptions) {
       return;
     }
     if ((url.pathname === "/api/later" || url.pathname.startsWith("/api/later/") || url.pathname === "/api/today" || url.pathname === "/api/today/skip") && (await laterRoutes(laterDeps, req, res, url))) return;
+    if (mailbox && /^\/api\/mailbox(\/|$)/.test(url.pathname)) return mailboxRoutes({ box: mailbox, identity, ownMachine: isOwnMachine }, req, res, url);
     if (url.pathname === "/api/idle-compact" && (await idleCompactRoutes({ redis, prefix: o.prefix, identity }, req, res, url))) return;
     if (/^\/api\/sessions\/[\w-]+\/helpers$/.test(url.pathname) && (await helperRoutes({ memberOnly, state: (sid) => store.state(sid), helpers }, req, res, url))) return;
     if (/^\/api\/sessions\/[\w-]+\/workspace$/.test(url.pathname) && (await workspaceRoutes.handle(req, res, url))) return;
@@ -10434,6 +10685,7 @@ export async function createApp(o: AppOptions) {
       }
     }
 
+    if (await chats?.http(req, res, url)) return;
     // Settings › Slack and Linear (channels/, spec 08): whether each is connected, connecting, and what the person picks. Friday's
     // own page only (localOnly, above); tokens never come back to the page.
     if (url.pathname.startsWith("/api/channels") && channels) {
@@ -10623,7 +10875,7 @@ export async function createApp(o: AppOptions) {
           { type: "engine.expected", tool: body.engine as EngineTool, hostId: owner.id, hostName: owner.name, ...(repo ? { repo } : {}) },
         );
         // The effort picked with it on the new-session screen, through the same check as any change of effort.
-        if (isEngineEffort(body.effort) && EFFORT_LEVELS[body.engine as EngineTool]?.includes(body.effort)) await core.handle(sid, owner, { type: "lane.effort", effort: body.effort });
+        if (takesEffort(body.engine as EngineTool, body.effort)) await core.handle(sid, owner, { type: "lane.effort", effort: body.effort });
       }
       // A Work session with two tools: the first leads, and hands the second its part (agent-mesh.ts assign_task), as an automation's team does.
       if (o.local && localEdition() && body.work === true && body.team === true) await core.handle(sid, owner, { type: "lead.set", lane: MAIN_LANE, auto: true });
@@ -10632,6 +10884,7 @@ export async function createApp(o: AppOptions) {
       // team in. The links stay on the session, switched off; nothing is lost
       // and turning them on is one press.
       if (goal) await core.handle(sid, owner, { type: "instruct", text: goal });
+      await onDisk(o.local?.saves?.keep);
       return json(res, 201, { sessionId: sid, invites: { owner: signInvite(o.secret, sid, "owner"), editor: signInvite(o.secret, sid, "editor"), viewer: signInvite(o.secret, sid, "viewer") } });
     }
 
@@ -11043,6 +11296,31 @@ export async function createApp(o: AppOptions) {
       return json(res, 200, phonePage(events, lane, Number.isFinite(before) && before > 0 ? before : Infinity, limit));
     }
 
+    // An agent's change set as it stands now, lines and all, for the phone's Changes page: its chat is sent only names and counts
+    // (phone-log.ts phoneFeed). While a turn runs, what its tool has changed so far (hub.ts heldDiffs), else the last one logged.
+    const changesRoute = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/changes$/);
+    if (changesRoute && req.method === "GET") {
+      const sid = changesRoute[1]!;
+      const inv = verifyInvite(o.secret, url.searchParams.get("invite"));
+      if (!inv || inv.sid !== sid) return json(res, 403, { error: "Invalid invite for this session" });
+      const user = await identity(req);
+      if (!user) return json(res, 401, { error: "Not signed in." });
+      const state = await store.state(sid);
+      const member = state.members[user.id];
+      if (!member || member.removed) return json(res, 403, { error: "You aren't in this session." });
+      const lane = str(url.searchParams.get("lane"), 80) || MAIN_LANE;
+      const now = (await hub.heldDiffs(sid, state)).find((m) => m.kind === "diff" && (m.lane ?? MAIN_LANE) === lane);
+      const d = now?.kind === "diff" ? now : state.diffs[lane];
+      // A file unchanged since an older set, whose text isn't in the state (patches.ts `later`): read from the set that has it.
+      const events = d?.files.some((f) => !f.patch && f.later) ? await store.events(sid) : [];
+      const files = (d?.files ?? []).map((f) => {
+        const from = !f.patch && f.later ? events[f.later - 1] : undefined;
+        const { later: _l, ...whole } = f;
+        return from?.body.type === "agent.diff" ? { ...whole, patch: from.body.files.find((x) => x.path === f.path)?.patch ?? "" } : f;
+      });
+      return json(res, 200, { base: d?.base ?? "", files, ...(d && "rest" in d && d.rest ? { rest: d.rest } : {}) });
+    }
+
     // One logged change set whole, patches and all: what a page opening the session was sent by name only (lightLog), as it is opened.
     const diffRoute = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/diff$/);
     if (diffRoute && req.method === "GET") {
@@ -11068,15 +11346,16 @@ export async function createApp(o: AppOptions) {
       if (!inv || inv.sid !== sid) return json(res, 403, { error: "Invalid invite for this session" });
       const user = await identity(req);
       if (!user) return json(res, 401, { error: "Missing user identity" });
-      const body = (await readJson(req)) as { text?: unknown; attachments?: unknown; shepherd?: unknown; lane?: unknown };
+      const body = (await readJson(req)) as { text?: unknown; attachments?: unknown; shepherd?: unknown; lane?: unknown; cid?: unknown; answers?: unknown };
       const text = str(body.text, 8000);
       // To one agent of the session when named (Ready to ship's "Send back"); the session's own rules say whether you may.
       const lane = str(body.lane, 40);
       // cleanAttachments revalidates every field, so unverified input is safe here.
-      const r = await core.handle(sid, { id: user.id, name: user.name }, { type: "instruct", text, attachments: body.attachments as Attachment[] | undefined, ...(lane ? { lane } : {}) });
+      const r = await core.handle(sid, { id: user.id, name: user.name }, { type: "instruct", text, attachments: body.attachments as Attachment[] | undefined, ...(lane ? { lane } : {}), ...(typeof body.cid === "string" ? { cid: body.cid } : {}), ...(typeof body.answers === "number" ? { answers: body.answers } : {}) } as Command);
       // Started from Code Review's "See it through": the pull request goes to Friday's loop as the agent starts on it. Refused
       // quietly (no pull request, no folder) leaves the session as an ordinary one.
       if (r.ok && body.shepherd === true) await core.handle(sid, { id: user.id, name: user.name }, { type: "pr.shepherd", on: true }).catch(() => null);
+      if (r.ok) await onDisk(o.local?.saves?.logged);
       return r.ok ? json(res, 201, { seq: r.seq }) : json(res, 400, { error: r.error ?? "Could not send that." });
     }
 
@@ -11445,10 +11724,13 @@ export async function createApp(o: AppOptions) {
       const status = statusEv && (!clipEv || statusEv.seq > clipEv.seq) && statusEv.body.type === "proof.status" ? { ...statusEv.body, lane: statusEv.lane ?? MAIN_LANE, at: statusEv.ts } : null;
       // One can be made of a lane whose change draws a page and has no clip of it yet, unless clips are off here.
       const off = (await sessionClipsOf(sid, me.id)).mode === "off";
-      const lane = [MAIN_LANE, ...st.lanes.map((l) => l.id)].find((l) => {
-        const d = st.diffs?.[l];
-        return !!d && hasUiChange(d.files) && (st.clips?.[l]?.seq ?? 0) < d.seq;
-      });
+      let lane: string | undefined;
+      for (const l of off ? [] : [MAIN_LANE, ...st.lanes.map((x) => x.id)]) {
+        const w = await workToShow(sid, l);
+        if (!w || (st.clips?.[l]?.seq ?? 0) >= w.seq) continue;
+        lane = l;
+        break;
+      }
       const testsEv = events.findLast((e) => e.body.type === "proof.tests");
       const tests = testsEv?.body.type === "proof.tests" ? { ...testsEv.body, lane: testsEv.lane ?? MAIN_LANE, seq: testsEv.seq, at: testsEv.ts } : null;
       return json(res, 200, { tests, clip: clipEv?.body.type === "proof.clip" ? { ...clipEv.body, lane: clipEv.lane ?? MAIN_LANE, seq: clipEv.seq, at: clipEv.ts } : null, status, recordable: !off && lane ? { lane } : null });
@@ -11464,8 +11746,7 @@ export async function createApp(o: AppOptions) {
       if (!me) return;
       const b = (await readJson(req).catch(() => ({}))) as { lane?: unknown };
       const lane = typeof b.lane === "string" && /^[\w-]{1,40}$/.test(b.lane) ? b.lane : MAIN_LANE;
-      const st = await store.state(sid);
-      if (!hasUiChange(st.diffs?.[lane]?.files ?? [])) return json(res, 400, { error: "This agent's work changed no page, so there is nothing to record." });
+      if (!(await workToShow(sid, lane))) return json(res, 400, { error: "This agent's work changed no page, so there is nothing to record." });
       if ((await sessionClipsOf(sid, me.id)).mode === "off") return json(res, 400, { error: "Proof clips are off here: turn them on in Settings › Checks." });
       const queued = later ? (await later.list()).find((x) => x.sid === sid) : undefined;
       void proveRun({ sid, lane, owner: { id: me.id, name: me.name }, folder: queued?.folder ?? "", key: queued && lane === MAIN_LANE ? clipKey(sid) : null, asked: true }).catch((e) => console.error("[clips]", e));
@@ -11543,7 +11824,7 @@ export async function createApp(o: AppOptions) {
       if (req.method === "GET" && fileRoute[2]) {
         if (!(await memberOnly(req, res, sid))) return;
         const f = await files.get(sid, fileRoute[2]);
-        if (!f) return json(res, 404, { error: "File not found" });
+        if (!f) return (await files.deleted(sid, fileRoute[2])) ? json(res, 410, { error: "That file was deleted." }) : json(res, 404, { error: "File not found" });
         // Never render uploaded markup on our own origin. An SVG is a picture, served as one so it draws in the chat (audit CODE-7),
         // under a policy that runs nothing in it and loads nothing from it, even opened on its own (files.ts uploadedFileHeaders).
         const head = uploadedFileHeaders(f.meta.type);
@@ -11570,6 +11851,17 @@ export async function createApp(o: AppOptions) {
         }
         res.writeHead(200, { ...common, "Content-Length": f.data.length });
         return res.end(f.data);
+      }
+      // One picture deleted from a message (picture-delete.ts): by whoever attached it, or the session's owner.
+      if (req.method === "DELETE" && fileRoute[2]) {
+        const me = await memberOnly(req, res, sid);
+        if (!me) return;
+        const f = await files.get(sid, fileRoute[2]);
+        if (!f) return json(res, 404, { error: "File not found" });
+        if (f.meta.uploadedBy !== me.id && (await store.state(sid)).members[me.id]?.role !== "owner") return json(res, 403, { error: "Only whoever attached it, or the session's owner, can delete it." });
+        await files.remove(sid, fileRoute[2]);
+        if (o.local) await dropHandedFile(sid, fileRoute[2]);
+        return json(res, 200, { ok: true });
       }
       return json(res, 405, { error: "Method not allowed" });
     }
@@ -11683,6 +11975,20 @@ export async function createApp(o: AppOptions) {
     }
 
 
+
+    // The Factory (factory.ts): on the person's own computer, for them alone.
+    if (factoryUp && (url.pathname === "/api/factory" || url.pathname.startsWith("/api/factory/"))) {
+      const ctx = await context(req);
+      if (!ctx) return json(res, 401, { error: "Sign in first." });
+      if (ctx.me.id !== prMe().id) return json(res, 403, { error: "Only the person whose computer this is can use its Factory." });
+      try {
+        const out = await (await factoryUp).route(req.method ?? "GET", url.pathname.slice("/api/factory".length), url.searchParams, req.method === "GET" || req.method === "DELETE" ? {} : ((await readJson(req)) ?? {}));
+        return out ? json(res, 200, out) : json(res, 404, { error: "There's nothing there." });
+      } catch (e) {
+        if (!(e instanceof FactoryRefused)) console.error("[factory]", e);
+        return json(res, e instanceof FactoryRefused ? e.status : 500, { error: (e as Error).message || "Something went wrong." });
+      }
+    }
 
     // The project brain (brain.ts): what the workspace has learned per repo, for its page. Anyone in the workspace reads and
     // tends it, as they would a team wiki; the repo is a query parameter, since its key has slashes in it. Turning learning off
@@ -11991,7 +12297,13 @@ export async function createApp(o: AppOptions) {
     if (req.method === "GET" && url.pathname === "/api/sessions/mine") {
       const me = await identity(req);
       if (!me) return json(res, 401, { error: "Not signed in." });
-      const rows = await store.mine(me.id);
+      // A room taken away is never listed again (teammates.ts gone), here either.
+      const away = (await teammates?.gone().catch(() => null)) ?? new Set<string>();
+      // The newest hundred, with `more` when there are older ones: asked again with ?before=<more>, on until an answer has none.
+      const page = await store.minePage(me.id, url.searchParams.get("before"));
+      if (!page) return json(res, 400, { error: "That isn't a place in your list." });
+      const older = url.searchParams.has("before");
+      const rows = page.rows.filter((r) => !away.has(r.sid));
       // The chats Run later started are Code's (Code's history takes them in, marked): Agents' list leaves them out, the phone's shows them.
       const ranLater = new Set(((await later?.list().catch(() => [] as LaterTask[])) ?? []).flatMap((l) => (l.sid ? [l.sid] : [])));
       const sessions = (
@@ -12000,6 +12312,8 @@ export async function createApp(o: AppOptions) {
             // Deleted: off every list, though its line in the person's list outlived it.
             if (await store.buried(sid).catch(() => false)) return null;
             const state = await store.state(sid).catch(() => null);
+            // Read as the app opens, every older thread there is: their logs aren't kept in memory for it.
+            if (older) store.letGo(sid);
             const m = state?.members[me.id];
             if (!state || !m || m.removed) return null;
             // A Captain's own session, from before Captains were removed (2026-12-19): never listed as a thread.
@@ -12011,6 +12325,9 @@ export async function createApp(o: AppOptions) {
             // deleted or gone").
             row.agents = Object.keys(state.engines ?? {}).length;
             if (state.options.work) row.work = true; // the sidebar's Work list (client/WorkMode.tsx)
+            // The crew's own (its room, its rooms, its threads), told from a coding thread by the session itself: one the crew's list
+            // doesn't have (it couldn't be read, or making the room stopped halfway) was listed on the phone as a session.
+            if (o.local && state.options.team) row.crew = true;
             if (state.options.parent || state.groupPlanned?.length) Object.assign(row, { ...(state.options.parent ? { parent: state.options.parent } : {}), ...(state.options.shared ? { shared: true } : {}), ...(state.groupPlanned?.length ? { planned: state.groupPlanned } : {}) }); // filed under its parent, its queued ones counted (spec 31 phase 3)
             { const on = Object.values(state.engines ?? {}).find((e) => e?.computer || e?.workspace?.kind === "machine"); if (on) row.machine = (on.computer && localLinks?.list().find((c) => c.id === localLinks.current(on.computer!))?.label) || ((h) => (h ? localLinks?.list().find((c) => (c.host ?? "").replace(/\.local$/i, "").toLowerCase() === h)?.label : undefined))((on.workspace?.machine ?? on.machine ?? "").replace(/\.local$/i, "").toLowerCase()) || on.workspace?.machine || on.machine || "Another computer"; } // spec 32: the sidebar's machine heading
             // An agent at work in it now, for the standup's "Today" (spec 26, item 8).
@@ -12030,7 +12347,7 @@ export async function createApp(o: AppOptions) {
           }),
         )
       ).filter((s): s is NonNullable<typeof s> => !!s);
-      return json(res, 200, { sessions });
+      return json(res, 200, { sessions, ...(page.more ? { more: page.more } : {}) });
     }
 
     /**
@@ -12215,10 +12532,12 @@ export async function createApp(o: AppOptions) {
       }
       if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
       if (!req.headers.origin || crossSite(req)) return json(res, 403, { error: "Not from Friday." });
-      const body = (await readJson(req)) as { id?: unknown; answer?: unknown; edited?: unknown; always?: unknown };
+      const body = (await readJson(req)) as { id?: unknown; answer?: unknown; edited?: unknown; always?: unknown; drop?: unknown };
       const id = str(body.id, 300);
       if (!id) return json(res, 400, { error: "Which one?" });
       if (crewOnly && !crewOnly.has(id.split("~")[0]!)) return json(res, 403, { error: "Answer that one in Friday." });
+      // `drop`: dismissed for good, in its session too, with nothing sent to its agent; without it, only put off this person's list.
+      if (url.pathname === "/api/needs-you/dismiss" && body.drop === true) return ((r) => (r.ok ? json(res, 200, r) : json(res, 409, { error: r.error })))(await needsYou.drop(me, id));
       if (url.pathname === "/api/needs-you/dismiss") return (await needsYou.dismiss(me, id), json(res, 200, { ok: true }));
       const r = await needsYou.answer(me, ctx.workspace.id, id, typeof body.answer === "string" ? body.answer : "", body.edited === true, body.always === true);
       return r.ok ? json(res, 200, r) : json(res, r.status, { error: r.error });
@@ -12261,6 +12580,7 @@ export async function createApp(o: AppOptions) {
           if (!state) return null;
           const m = state.members[me.id];
           if (!m || m.removed) return null;
+          void askSweep?.met(state);
           const line = body.summaries === true ? summaryOf((await cardsFor(state, me.id).catch(() => null))?.cards ?? []) : null;
           // How far this person has read it (the page's ack, sent only while it is in sight), for what finished since.
           const seen = finishedSeq(state) ? await store.getSeen(state.id, me.id).catch(() => 0) : 0;
@@ -12309,7 +12629,9 @@ export async function createApp(o: AppOptions) {
       // put off, or answered and waiting for the agent to read it, stops waiting everywhere at once.
       const marks = await marking;
       const waitingIn = marks ? new Set(marks.needs.filter((n) => !n.putOff && n.sid).map((n) => n.sid!)) : null;
-      const items = sortAttention(waitingIn ? found.filter((a) => waitingIn.has(a.sid)) : found);
+      // And the one ask put off, not only a session with nothing else in it: the phone kept showing it beside the next.
+      const offAsks = new Set((marks?.needs ?? []).flatMap((n) => (n.putOff ? [n.id.replace(/~[a-z]+~(?=\d+$)/, "~")] : [])));
+      const items = sortAttention(waitingIn ? found.filter((a) => waitingIn.has(a.sid) && !offAsks.has(`${a.sid}~${a.lane ?? MAIN_LANE}~${a.seq}`)) : found);
       return json(res, 200, { items, ...(marks ? { needs: marks.needs, off: marks.off } : {}), working, checking, previews, crews, prs, facts, unread, since, overlaps: Object.fromEntries(overlapsAcross([...mine, ...theirs])), ...(body.summaries === true ? { summaries } : {}), ...(gone.length ? { gone } : {}) });
     }
     // Mark as unread: this person's place in it set back to before its last finished turn, so every device shows it as new again.
@@ -12961,7 +13283,7 @@ export async function createApp(o: AppOptions) {
           // `visits`: the coding sessions your crew mates are in (crew-code.ts), for Add an agent and the session's own offers.
           // `elsewhere`: the computer the crew runs on when it isn't this one (crew-home.ts), so the phone says so rather than sending
           // into a room that can't start a run here.
-          return json(res, 200, { sid, invite: signInvite(o.secret, sid, "owner"), lead: (await store.state(sid)).lead ?? null, ...(await teamRoomNow(sid)), teammates: await teammateViews(sid), rooms: await roomViews(), hidden: await hidden(), away: away ? { until: away.until, since: away.since } : null, paused: await teammates.paused(), selfRuns: await teammates.selfRuns(), ran: (await workflows?.ended()) ?? [], asks: (await workflows?.asks()) ?? [], flowRuns: (await workflows?.roomRuns()) ?? [], visits: (await visits.all()).map((v) => ({ sid: v.sid, lane: v.lane, mate: v.mate })), ...((e) => (e ? { elsewhere: e } : {}))(await crewHome?.elsewhere().catch(() => undefined)), ...more });
+          return json(res, 200, { sid, invite: signInvite(o.secret, sid, "owner"), lead: (await store.state(sid)).lead ?? null, ...(await teamRoomNow(sid)), teammates: await teammateViews(sid), rooms: roomsFor(await roomViews(), req.headers["x-friday-via"] === "phone", url.searchParams.has("threads")), hidden: await hidden(), away: away ? { until: away.until, since: away.since } : null, paused: await teammates.paused(), selfRuns: await teammates.selfRuns(), ran: (await workflows?.ended()) ?? [], asks: (await workflows?.asks()) ?? [], flowRuns: (await workflows?.roomRuns()) ?? [], visits: (await visits.all()).map((v) => ({ sid: v.sid, lane: v.lane, mate: v.mate })), ...((e) => (e ? { elsewhere: e } : {}))(await crewHome?.elsewhere().catch(() => undefined)), ...more });
         };
         if (req.method === "GET" && url.pathname === "/api/teammates") return team();
         // Project folders for the crew mates and rooms (crew-folders.ts; Arun, 2026-11-15: "placing agents and like crew rooms into
@@ -13186,7 +13508,8 @@ export async function createApp(o: AppOptions) {
           const b = (await readJson(req)) as { sid?: unknown; id?: unknown; via?: unknown };
           const at = typeof b.sid === "string" ? b.sid : "";
           const id = typeof b.id === "string" ? b.id : "";
-          const via = b.via === "phone" ? ("phone" as const) : ("desktop" as const);
+          // A phone is one whatever its message says: only its listener sets x-friday-via (phone.ts passedHeaders).
+          const via = b.via === "phone" || req.headers["x-friday-via"] === "phone" ? ("phone" as const) : ("desktop" as const);
           const rooms = await teammates.rooms();
           if (![sid, ...rooms.map((r) => r.sid)].includes(at)) return json(res, 404, { error: "That isn't one of your crew's rooms." });
           const [events, state] = await Promise.all([store.events(at), store.state(at)]);
@@ -13199,7 +13522,7 @@ export async function createApp(o: AppOptions) {
           const mate = at === sid ? list.find((x) => x.lane === lane) : list.find((x) => room?.lanes[x.id] === lane);
           if (!mate) return json(res, 404, { error: "That isn't one of your crew mates' requests." });
           const facts = { guard: ask.body.guard ?? "", items: ask.body.items, target: ask.body.target };
-          const made = ruleFor(facts);
+          const made = ask.body.hostsOwn ? null : ruleFor(facts);
           if (!made) return json(res, 400, { error: "That can't be saved as a rule: it has no one place to name, or it is one a rule never allows." });
           if (via === "phone" && !phoneMayAlways(facts)) return json(res, 400, { error: "Open Friday on your computer to make this a rule." });
           // A rule that says ask first beats an allow, so saving one next to it would say "Saved as a rule" and never fire: say so instead.
@@ -13475,6 +13798,7 @@ export async function createApp(o: AppOptions) {
           }
           return json(res, 200, { items: libraryOf(items, t.pinned), now: Date.now() });
         }
+        if (await mateVoiceRoutes(teammates, req, res, url)) return;
         // When it speaks up (mate-initiative.ts), and that the person is typing to it (so nothing posts meanwhile).
         const speaks = url.pathname.match(/^\/api\/teammates\/([\w-]{4,40})\/(initiative|typing|phone-done)$/);
         if (speaks && crewInit) {
@@ -13662,7 +13986,11 @@ export async function createApp(o: AppOptions) {
           // Its work stopped everywhere it is (the Team room and its rooms), as the chat's Stop does: its queue kept, so what others
           // sent it is still there for its next turn (2026-10-28 audit: the sidebar's Stop cancelled, and the queue went with it).
           const places = [{ sid, lane: t.lane }, ...(await teammates.rooms()).flatMap((room) => (room.lanes[t.id] ? [{ sid: room.sid, lane: room.lanes[t.id]! }] : []))];
-          for (const p of places) if (runOf(await store.state(p.sid), p.lane).status === "running") await core.handle(p.sid, owner, { type: "run.pause", lane: p.lane });
+          for (const p of places) {
+            const st = await store.state(p.sid);
+            if (runOf(st, p.lane).status === "running" || st.resumes[p.lane]) await core.handle(p.sid, owner, { type: "run.pause", lane: p.lane });
+            await store.append(p.sid, { ...owner, kind: "human" }, { type: "crew.stopped", lanes: [p.lane] }, { lane: MAIN_LANE });
+          }
           return team();
         }
         // A routine run now, from its Run now.
@@ -13673,8 +14001,11 @@ export async function createApp(o: AppOptions) {
         }
         // A switch that waited on the person: go to the fallback, or wait for its own tool.
         if (req.method === "POST" && one[2] === "/switch") {
-          const b = (await readJson(req)) as { go?: unknown };
-          const said = await answerSwitch(one[1]!, b.go === true);
+          // Another fallback than the one asked about, and its model and effort, when the person picked them.
+          const b = (await readJson(req)) as { go?: unknown; to?: unknown; model?: unknown; effort?: unknown };
+          const pick = typeof b.to === "string" ? cleanBackups([{ tool: b.to, model: b.model, effort: b.effort }], t.tool)[0] : undefined;
+          if (typeof b.to === "string" && !pick) return json(res, 400, { error: "Pick another tool for it to go on with." });
+          const said = await answerSwitch(one[1]!, b.go === true, pick);
           return said ? json(res, 400, { error: said }) : team();
         }
         if (req.method === "POST" && one[2] === "/lead") {
@@ -13720,8 +14051,8 @@ export async function createApp(o: AppOptions) {
         if (req.method === "PATCH" && !one[2]) {
           const asked = (await readJson(req)) as Record<string, unknown>;
           // From the phone (Arun, 2026-11-17: "be able to edit a crews profile and stuff too like their model"): its name, what it
-          // does, its tool and model, and its folders. Its access, budget, hours, computer and account stay the computer's to change.
-          const body = o.local && req.headers["x-friday-via"] === "phone" ? Object.fromEntries(Object.entries(asked).filter(([k]) => ["name", "role", "tool", "model", "effort", "projects"].includes(k))) : asked;
+          // does, its tool and model, its fallbacks and what it does at a limit, and its folders. Its access, budget, hours, computer and account stay the computer's to change.
+          const body = o.local && req.headers["x-friday-via"] === "phone" ? Object.fromEntries(Object.entries(asked).filter(([k]) => ["name", "role", "tool", "model", "effort", "projects", "backups", "onLimit"].includes(k))) : asked;
           // Under the teammate's lock, from what is stored now: a usage-limit switch or a check-in in between isn't undone.
           /** Where it was busy, and starts again on the change as that run ends (restartEverywhere): said in the answer. */
           const later: string[] = [];
@@ -13742,8 +14073,8 @@ export async function createApp(o: AppOptions) {
             const backup = typeof body.backup === "string" && (ENGINE_TOOLS as string[]).includes(body.backup) && body.backup !== own ? (body.backup as EngineTool) : undefined;
             // An account is its tool's: a new tool drops the old one's, unless the edit names one (2026-10-28 audit: Codex started
             // as Claude's account). Back on its own tool, the account it had there.
-            const model = c.model ?? back?.fromModel, account = back ? (c.account ?? back.fromAccount) : c.tool !== t2.tool && !("account" in body) ? undefined : c.account, effort = c.effort ?? (back && !("effort" in body) ? back.fromEffort : undefined);
-            const next: Teammate = { ...t2, ...budgetPatch(body), ...("machine" in c ? { machine: c.machine } : {}), name: c.name, role: c.role, tool: c.tool, model, account, ...(c.mode ? { mode: c.mode === "full" ? undefined : c.mode } : {}), ...(c.look ? { look: c.look } : {}), ...(c.projects ? { projects: c.projects, project: undefined } : {}), ...("effort" in body || c.tool !== t2.tool ? { effort } : {}), ...("backup" in body ? { backup } : {}), ...("backups" in body ? { backups: cleanBackups(body.backups, own) } : {}), ...("onLimit" in body ? { onLimit: body.onLimit === "ask" ? ("ask" as const) : undefined } : {}), ...("trust" in body ? { trust: cleanTrust(body.trust) } : {}), ...(Array.isArray(body.rules) ? { rules: cleanRules(body.rules), trust: undefined } : "trust" in body && t2.rules ? { rules: [...revokedTrust(t2.rules, cleanTrust(body.trust) ?? []), ...migrateRules(cleanTrust(body.trust), Date.now())].slice(0, MAX_RULES), trust: undefined } : {}), ...("access" in body ? { access: body.access === "full" ? ("full" as const) : undefined } : {}), ...("unlocked" in body ? { unlocked: cleanUnlocked(body.unlocked) } : {}), ...("ownRules" in body ? { ownRules: cleanOwnRules(body.ownRules) } : {}), ...("overnight" in body ? { overnight: cleanOvernight(body.overnight) } : {}), ...("apps" in body ? { apps: cleanApps(body.apps) } : {}), ...(c.tool !== t2.tool ? { switchAsk: undefined } : {}), ...(c.checkins ? { checkins: c.checkins.map((x) => keepRunState(x, t2.checkins?.find((y) => y.id === x.id))) } : {}), ...(c.tool !== t2.tool ? { switched: undefined } : {}), ...(body.keep === true ? { madeBy: undefined } : {}) };
+            const model = c.model ?? back?.fromModel, account = back ? (c.account ?? back.fromAccount) : c.tool !== t2.tool && !("account" in body) ? undefined : c.account, effort = carriedEffort(t2, c, body, (await store.state(sid)).engines[t2.lane]) ?? (back && !("effort" in body) ? back.fromEffort : undefined);
+            const next: Teammate = { ...t2, ...budgetPatch(body), ...("machine" in c ? { machine: c.machine } : {}), name: c.name, role: c.role, tool: c.tool, model, account, ...(c.mode ? { mode: c.mode === "full" ? undefined : c.mode } : {}), ...(c.look ? { look: c.look } : {}), ...(c.projects ? { projects: c.projects, project: undefined } : {}), ...("effort" in body || c.tool !== t2.tool || model !== t2.model ? { effort } : {}), ...("backup" in body ? { backup } : {}), ...("backups" in body ? { backups: cleanBackups(body.backups, own) } : {}), ...("onLimit" in body ? { onLimit: cleanAtLimit(body.onLimit) } : {}), ...("trust" in body ? { trust: cleanTrust(body.trust) } : {}), ...(Array.isArray(body.rules) ? { rules: cleanRules(body.rules), trust: undefined } : "trust" in body && t2.rules ? { rules: [...revokedTrust(t2.rules, cleanTrust(body.trust) ?? []), ...migrateRules(cleanTrust(body.trust), Date.now())].slice(0, MAX_RULES), trust: undefined } : {}), ...("access" in body ? { access: body.access === "full" ? ("full" as const) : undefined } : {}), ...("unlocked" in body ? { unlocked: cleanUnlocked(body.unlocked) } : {}), ...("ownRules" in body ? { ownRules: cleanOwnRules(body.ownRules) } : {}), ...("overnight" in body ? { overnight: cleanOvernight(body.overnight) } : {}), ...("apps" in body ? { apps: cleanApps(body.apps) } : {}), ...(c.tool !== t2.tool ? { waitUntil: undefined } : {}), ...(c.checkins ? { checkins: c.checkins.map((x) => keepRunState(x, t2.checkins?.find((y) => y.id === x.id))) } : {}), ...(c.tool !== t2.tool ? { switched: undefined } : {}), ...(body.keep === true ? { madeBy: undefined } : {}) };
             // Folders on another computer of yours are that computer's to have: not looked for here.
             const missing = next.machine ? null : await missingDirOf(c.projects?.filter((d) => !projectsOf(t2).includes(d)));
             if (missing) return `There's no folder at ${missing} on this computer.`;
@@ -13754,15 +14085,15 @@ export async function createApp(o: AppOptions) {
               for (const room of await teammates.rooms()) if (room.lanes[t2.id]) await core.handle(room.sid, owner, { type: "lane.rename", laneId: room.lanes[t2.id]!, name: next.name });
             }
             await teammates.put(next);
-            // Its tool, model, account or project changed: started again so it takes them (a new tool is a new conversation). Full
-            // kept as "full" by the New agent page and as nothing after an edit is the same access: an edit of anything else (its
-            // apps, its routines) restarted it.
-            if (next.tool !== t2.tool || next.model !== t2.model || next.account !== t2.account || (next.mode ?? "full") !== (t2.mode ?? "full") || next.machine !== t2.machine || projectsOf(next).join("\n") !== projectsOf(t2).join("\n")) later.push(...(await restartEverywhere(sid, owner, t2, next)));
-            // Its effort, on its lane everywhere it is, when that or its tool changed.
+            // Its effort, on its lane everywhere it is, when that or its tool changed: before it starts again, so its first turn there has it.
             if (next.effort !== t2.effort || next.tool !== t2.tool) {
               await setEffort(sid, owner, next.lane, next);
               for (const r of await teammates.rooms()) if (r.lanes[next.id]) await setEffort(r.sid, owner, r.lanes[next.id]!, next);
             }
+            // Its tool, model, account or project changed: started again so it takes them (a new tool is a new conversation). Full
+            // kept as "full" by the New agent page and as nothing after an edit is the same access: an edit of anything else (its
+            // apps, its routines) restarted it.
+            if (next.tool !== t2.tool || next.model !== t2.model || next.account !== t2.account || (next.mode ?? "full") !== (t2.mode ?? "full") || next.machine !== t2.machine || projectsOf(next).join("\n") !== projectsOf(t2).join("\n")) later.push(...(await restartEverywhere(sid, owner, t2, next)));
             // What it was given or lost, said where it works: the Team room and each room it is in.
             const had = projectsOf(t2), has = projectsOf(next);
             const added = has.filter((d) => !had.includes(d)), removed = had.filter((d) => !has.includes(d));
@@ -13774,6 +14105,8 @@ export async function createApp(o: AppOptions) {
             return null;
           });
           if (said) return json(res, 400, { error: said });
+          // Its tool, its fallbacks or what it does at a limit changed: work that stopped at one goes by that now.
+          if (["tool", "backups", "onLimit"].some((k) => k in body)) void afterLimitEdit(t).catch((e) => closingOr("[teammates] limit edit", e));
           return team(later.length ? { restartLater: later } : {});
         }
         if (req.method === "DELETE" && !one[2]) {
@@ -13879,14 +14212,22 @@ export async function createApp(o: AppOptions) {
     // A crew mate's screen (browser-screen.ts): who has each mate's page and the sign-in it asked for, and the person's buttons,
     // Pause, Resume, Take over, Hand back, and a sign-in's Open and Skip. What the mate was told to wait for goes to it as a line
     // from Friday; anything else it hears with its next step, so nothing posts into the chat it didn't wait for.
+    // The logins the person had Friday remember for its browser (browser-logins.ts): the sites and names, never a password.
+    if (o.local && url.pathname === "/api/browser-logins") {
+      if (!(await context(req))) return json(res, 401, { error: "Sign in first." });
+      if (req.headers["x-friday-via"]) return json(res, 403, { error: "Only in Friday on your computer." });
+      if (req.method === "DELETE") forgetLogin(url.searchParams.get("host") ?? "");
+      else if (req.method !== "GET") return json(res, 405, { error: "Not that way." });
+      return json(res, 200, { logins: savedLogins() });
+    }
     const screenRoute = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/screen$/);
     if (screenRoute) {
       const sid = screenRoute[1]!;
       const me = await memberOnly(req, res, sid);
       if (!me) return;
-      if (req.method === "GET") return json(res, 200, { lanes: screensIn(sid) });
+      if (req.method === "GET") return json(res, 200, { lanes: screensIn(sid), ...(o.local && !req.headers["x-friday-via"] && browserDriver()?.signIn ? { fill: true, remember: canRemember() } : {}) });
       if (req.method !== "POST") return json(res, 405, { error: "Not that way." });
-      let b: { lane?: unknown; act?: unknown } = {};
+      let b: { lane?: unknown; act?: unknown; user?: unknown; password?: unknown; remember?: unknown } = {};
       try {
         b = JSON.parse((await readBody(req, 4 * 1024)).toString() || "{}") ?? {};
       } catch {
@@ -13901,8 +14242,27 @@ export async function createApp(o: AppOptions) {
       else if (b.act === "give") told = handBack(sid, lane, browserDriver()?.where?.(sid, lane) ?? null);
       else if (b.act === "signin") {
         if (!openScreenSignIn(sid, lane)) return json(res, 409, { error: "That sign-in was answered already." });
+      } else if (b.act === "fill") {
+        // The login from the card, typed into that site's page and kept nowhere unless they asked: not from the phone or the browser
+        // extension, and never written down here.
+        const d = browserDriver();
+        const user = typeof b.user === "string" ? b.user.trim() : "";
+        const password = typeof b.password === "string" ? b.password : "";
+        if (!o.local || req.headers["x-friday-via"] || !d?.signIn) return json(res, 403, { error: "Only in Friday on your computer." });
+        if (!user || !password) return json(res, 400, { error: "Type your email and password." });
+        const ask = fillingSignIn(sid, lane);
+        if (!ask) return json(res, 409, { error: "That sign-in was answered already." });
+        const host = loginHost(ask.url);
+        const r: SignInEnd = host ? await d.signIn(sid, lane, host, { user, password }).catch((): SignInEnd => ({ end: "none" })) : { end: "none" };
+        // Right as far as the password goes: kept if they asked, whatever else the site wants.
+        if (host && (r.end === "in" || r.end === "more")) {
+          if (b.remember === true) rememberLogin(host, { user, password });
+          else loginUsed(host, true);
+        }
+        signInStuck(sid, lane, ask, r.end === "in" ? "" : r.end === "more" ? "" : SIGN_IN_TROUBLE(r.end, ask.host), r.end === "more" ? r.kind : undefined);
+        if (r.end === "in" && screensIn(sid)[lane]?.signin === ask && openScreenSignIn(sid, lane)) told = handBack(sid, lane, d.where?.(sid, lane) ?? null);
       } else if (b.act === "skip") told = skipSignIn(sid, lane);
-      else return json(res, 400, { error: "act is pause, resume, take, give, signin or skip." });
+      else return json(res, 400, { error: "act is pause, resume, take, give, signin, fill or skip." });
       if (told.tell) {
         const sent = await store.append(sid, FRIDAY, { type: "instruction", text: told.tell, interrupt: false }, { lane });
         if (sent.ok) void bus.wake(sid, lane);
@@ -14120,9 +14480,11 @@ export async function createApp(o: AppOptions) {
       return void res.end(await readFile(real));
     }
     const workRoute = o.local && url.pathname.match(/^\/api\/sessions\/([\w-]+)\/work(\/file|\/icon)?$/);
-    if (req.method === "GET" && workRoute) {
+    if (workRoute && (req.method === "GET" || (req.method === "DELETE" && workRoute[2] === "/file"))) {
       const sid = workRoute[1]!;
-      if (!(await memberOnly(req, res, sid))) return;
+      const me = await memberOnly(req, res, sid);
+      if (!me) return;
+      if (req.method === "DELETE" && me.id !== o.local!.user.id) return json(res, 403, { error: "Only the person whose computer it is on can delete it." });
       // The icon of a site the agents read, from the site itself (work-files.ts siteIcon).
       if (workRoute[2] === "/icon") {
         const icon = await siteIcon(str(url.searchParams.get("host") ?? "", 200));
@@ -14144,12 +14506,19 @@ export async function createApp(o: AppOptions) {
       // the newest of that name further in (work-files.ts findWork).
       if (!file && !url.searchParams.has("root") && !abs) file = await findWork(roots, rel);
       // A picture named by its file name alone, kept outside the folders (a tool's screenshot): where the session's log said it was.
+      let said: string | null = null;
       if (!file && !url.searchParams.has("root") && !abs) {
         const bodies = (await store.events(sid)).map((e) => JSON.stringify(e.body));
-        const said = namedPicture(bodies, rel);
+        said = namedPicture(bodies, rel);
         if (said) file = await shownFile(said, roots, (p) => namedIn(bodies, p));
       }
+      // Deleted: the very file that was shown, not whatever is found now (picture-route.ts).
+      if (req.method === "DELETE") return deleteShown(res, { file: pathParam(url.searchParams.get("file"), 4000), hash: str(url.searchParams.get("hash") ?? "", 64), found: file, roots, named, bodies: (await store.events(sid)).map((e) => JSON.stringify(e.body)), gone: (all) => deletedPictures.add(all) });
+      // One the person deleted says so wherever it is shown, never that it may still come (deleted-pictures.ts).
+      if (!file && (await deletedPictures.had(abs ? { abs } : { ...(said ? { abs: said } : {}), rel }, url.searchParams.has("root") ? (root ? [root] : []) : roots, named))) return json(res, 410, { error: "That file was deleted." });
       if (!file) return json(res, 404, { error: "That file isn't in this session's folders." });
+      void deletedPictures.back(file).catch(() => {});
+      if (url.searchParams.get("stamp")) return serveStamped(res, file, roots, !abs && !url.searchParams.has("root") ? rel : "");
       return serveWork(req, res, file);
     }
     // A thread's coding tool in its own terminal, in place of the chat, and back (Arun, 2026-12-22: "with the use of terminal....
@@ -15158,6 +15527,7 @@ export async function createApp(o: AppOptions) {
           ...(o.local && req.headers["x-friday-via"] === "computer" ? { computer: String(req.headers["x-friday-device"] ?? "") } : {}),
           shell: q("shell", 20),
           efforts: q("efforts", 60),
+          effortsByModel: q("effortsByModel", 16_000),
           toolVersion: q("toolVersion", 40),
           model: q("model", 60),
           account: q("account", 40) || undefined,
@@ -15289,6 +15659,8 @@ export async function createApp(o: AppOptions) {
      * shortly after events land: once things have settled for 400ms, and at least once every 1.5s while they keep coming.
      */
     const forPhone = url.searchParams.get("view") === "phone";
+    const phoneLight = url.searchParams.get("light") === "1";
+    const feed = forPhone ? phoneFeed(phoneLight) : null;
     let stateTimer: NodeJS.Timeout | null = null;
     let stateSentAt = 0;
     const pushState = () => {
@@ -15296,7 +15668,7 @@ export async function createApp(o: AppOptions) {
       stateSentAt = Date.now();
       void store.state(sid).then(
         // Without the change sets: their patches are most of a state's size, and the phone keeps its own from agent.diff events.
-        (st) => joined && send({ kind: "state", state: { ...st, diffs: {} }, upTo: st.lastSeq }),
+        (st) => joined && send({ kind: "state", state: feed!.state(st, false), upTo: st.lastSeq }),
         () => {},
       );
     };
@@ -15311,7 +15683,8 @@ export async function createApp(o: AppOptions) {
     const sendEvent = (event: SessionEvent, raw: string) => {
       if (event.seq <= lastSent) return;
       lastSent = event.seq;
-      pass(raw);
+      if (feed) send({ kind: "event", event: feed.event(event) });
+      else pass(raw);
       stateSoon();
       const b = event.body;
       if (b.type === "member.removed" && b.userId === me.id) {
@@ -15338,6 +15711,9 @@ export async function createApp(o: AppOptions) {
       if (!live) return void buffered.push([m, raw]);
       inOrder(async () => {
         if (m.kind === "delta" && m.origin === DELTA_ORIGIN && m.n !== undefined && m.n <= deltaUpTo) return;
+        // What an agent thinks is never shown on the phone, and a change set's lines only on its Changes page, which reads them itself.
+        if (feed && m.kind === "delta" && m.channel === "reasoning") return;
+        if (feed && phoneLight && m.kind === "diff") return void send({ ...m, files: lightFiles(m.files, 0) });
         if (m.kind !== "event") return void pass(raw);
         if (m.event.seq > lastSent + 1) await catchUp(m.event.seq);
         sendEvent(m.event, raw);
@@ -15371,6 +15747,7 @@ export async function createApp(o: AppOptions) {
       // the page twice, once here and once from the bus buffer.
       const opened = performance.now();
       const state = structuredClone(await store.state(sid));
+      void askSweep?.met(state);
       const events = (await store.events(sid)).slice(0, state.lastSeq);
       const digest = seen > 0 ? buildDigest(events.filter((e) => e.seq > seen), state, me, seen) : null;
       lastSent = state.lastSeq;
@@ -15401,13 +15778,14 @@ export async function createApp(o: AppOptions) {
       // Every change set by name and counts, the latest too: its text is fetched as it is opened (patches.ts lightDiffs; spec 13).
       const log = phone ? phoneLog(from) : (await store.asLogged(sid, cut ? from.slice(cut) : from)).map(lightener(events, true));
       if (!phone) state.diffs = lightDiffs(state.diffs);
+      feed?.joined(events);
       const built = performance.now();
       send({
         kind: "hello",
         // Whether a rule above the session holds others' messages to Manual on every host's computer (SessionCore.othersHeld):
         // a host's agent menu then says so, rather than offering a raise that would be refused.
         you: { ...me, role: roleOf(state, me.id) ?? me.role, ...((await core.othersHeld?.(state).catch(() => false)) ? { othersHeld: true } : {}) },
-        state,
+        state: feed ? feed.state(state, true) : state,
         events: log,
         ...(partial ? { since } : {}),
         ...(cut ? { earlier: cut } : {}),
@@ -15421,7 +15799,7 @@ export async function createApp(o: AppOptions) {
       live = true;
       if (ws.readyState === WebSocket.OPEN) resyncs.add(resync);
       for (const m of typed.deltas) send(m);
-      for (const m of held) send(m);
+      for (const m of held) send(feed && phoneLight && m.kind === "diff" ? { ...m, files: lightFiles(m.files, 0) } : m);
       for (const [m, raw] of buffered.splice(0)) forward(m, raw);
       await store.presenceChange(sid, me.id, 1);
       joined = true;
@@ -15517,8 +15895,9 @@ export async function createApp(o: AppOptions) {
         const { rid: _rid, ...cmd } = msg;
         // From your phone (local/phone.ts): what a phone does, and nothing that runs a command, writes a file, changes the
         // session's settings or its links. Its token is a device that can be lost (Security review of the phone listener, 1).
-        if (viaPhone && !PHONE_COMMANDS.has(String(cmd.type))) return send({ kind: "result", id: rid, ok: false, error: "That can't be done from your phone." });
-        const r = await core.handle(sid, { id: me.id, name: me.name }, cmd as Command);
+        const asked = viaPhone ? phoneCommand(cmd) : (cmd as Command);
+        if (!asked) return send({ kind: "result", id: rid, ok: false, error: "That can't be done from your phone." });
+        const r = await core.handle(sid, { id: me.id, name: me.name }, asked);
         send({ kind: "result", id: rid, ...r });
         if (r.ok && (msg.type === "member.role" || msg.type === "member.remove")) await broadcastPresence(sid);
       } catch (err) {
@@ -15570,6 +15949,7 @@ export async function createApp(o: AppOptions) {
   await new Promise<void>((resolve) => (o.local || o.onlyThisComputer ? server.listen(o.port, "127.0.0.1", resolve) : server.listen(o.port, resolve)));
   const port = (server.address() as { port: number }).port;
   selfUrl = `http://127.0.0.1:${port}`;
+  void mailbox?.start().catch((e: Error) => console.error("[mailbox]", e.message));
   // The open-source edition: what this computer had going when Friday last closed comes back as it starts, after the server
   // listens and in the background (spec 13, Arun 2026-11-24: "Go all out and fix these problems"), so a session opens with its
   // tool already there (reattach.ts; the hosted service does the same as a computer links). Only the sessions that had something
@@ -15670,6 +16050,12 @@ export async function createApp(o: AppOptions) {
             if (ev?.body.type === "engine.approval" && ev.body.guard) void crewGoAhead(sid, ev).catch((e) => console.error("[go-ahead]", e));
           }
         }
+      // Looked over once for work finished before Friday closed whose giver wasn't told (tickTalk).
+      const talk = [...look, ...(teammates ? await teammates.sessions().catch(() => [] as string[]) : [])];
+      if (talk.length) await redis.sadd(TALK, ...talk).catch(() => {});
+      // Asks whose work was settled as Friday closed: only sessions on its list of open asks are read (ask-sweep.ts). One from before
+      // that list was kept is looked at as a page first reads it.
+      await askSweep?.start(() => closing).catch((e) => console.error("[asks]", e));
       // Off the list once nothing is going there (a tool that couldn't come back, a run that ended): the next start skips it.
       for (const sid of look) await store.settleLive(sid, liveIn).catch(() => {});
       if (!listed) await store.liveReady();
@@ -15885,6 +16271,8 @@ export async function createApp(o: AppOptions) {
     githubWatch: { tick: tickGithub },
     resumes: { tick: tickResumes },
     wakeTimers: { tick: tickWakes },
+    /** The look over agents' talk (AgentMesh.sweepTalk), for the tests to run at a time of their choosing. */
+    talkTimers: { tick: tickTalk, unlock: (sid: string) => redis.del(`${o.prefix}talk-lock:${sid}`) },
     boards: { tick: tickBoards },
     mesh,
     teammates: { now: () => crewNowFn(), home: crewHome, slept: (at: number) => crewSlept(at), woke: (at: number, ms: number) => crewWoke(at, ms), starts: teammateStarts, dry: teammateDry, rooms: async () => (await teammates?.rooms()) ?? [], checkIns: (now: Date) => runCheckIns(now), wakes: (now?: number) => runWakes(now), quiet: (now?: number) => runQuiet(now), back: () => runBack(), away: (now?: number) => runAway(now), awake: () => awake(), running: () => hostRunning(), note: async (sid: string, lane: string) => ((n) => (n ? [n.note, ...n.preamble.map((p) => p.text).filter(Boolean)].join("\n\n") : null))(await (hub.teammate?.(sid, lane) ?? Promise.resolve(null))) },
@@ -15898,8 +16286,10 @@ export async function createApp(o: AppOptions) {
       // The go-aheads' expiry timers: the next start sets them again from the log (crewGoAhead).
       for (const g of goAheads.values()) clearTimeout(g.timer);
       crewHome?.stop();
+      await factory?.close();
       channels?.linear.stop();
       channels?.slack.stop();
+      chats?.stop();
       backdrops?.close();
       clearInterval(presenceLoop);
       clearTimeout(usageFirst);
@@ -15967,7 +16357,21 @@ export function forkKind(state: SessionState, mine: boolean): { options: Session
 // only the agent's files, pushed or with a pull request only when they chose it. A merge was already the phone's (pr.act).
 // board.task: the person's say over the task board (start a proposed team, or have the lead do it all; hand on, retry, drop a task),
 // as the desktop's board gives it (Arun, 2026-11-22: "See no thing is appearing for me to start the team").
-const PHONE_COMMANDS = new Set(["board.task", "folder.commit", "instruct", "suggest", "say", "react", "approval.answer", "plan.approve", "run.pause", "run.resume", "run.cancel", "run.interrupt", "instruction.withdraw", "control.request", "control.claim", "control.yield", "control.deny", "resume.at", "resume.cancel", "thread.reply", "thread.send", "thread.open", "thread.resolve", "thread.reopen", "thread.edit"]);
+const PHONE_COMMANDS = new Set(["ask.dismiss", "board.task", "folder.commit", "instruct", "suggest", "say", "react", "approval.answer", "plan.approve", "run.pause", "run.resume", "run.cancel", "run.interrupt", "instruction.withdraw", "control.request", "control.claim", "control.yield", "control.deny", "resume.at", "resume.cancel", "thread.reply", "thread.send", "thread.open", "thread.resolve", "thread.reopen", "thread.edit"]);
+
+/**
+ * A command from the phone as Friday takes it, or null for one a phone can't give. Three do more on the desktop than a phone may, so
+ * only the part it may is kept (Arun, 2026-12-24): a held split is started as it was proposed, or done here, never edited, given a
+ * budget or put in the parent's own folder; an ask from a linked thread is answered with one of its choices; and a model is picked
+ * for the next message, with no restart, so what the agent may do stays as it was.
+ */
+export function phoneCommand(cmd: Record<string, unknown>): Command | null {
+  const id = typeof cmd.id === "string" ? cmd.id : "";
+  if (cmd.type === "split.act") return id && (cmd.action === "start" || cmd.action === "here") ? { type: "split.act", action: cmd.action, id } : null;
+  if (cmd.type === "group.act") return id && cmd.action === "answer" && typeof cmd.choice === "string" ? { type: "group.act", action: "answer", id, choice: cmd.choice } : null;
+  if (cmd.type === "lane.model") return cmd.model === null || typeof cmd.model === "string" ? { type: "lane.model", model: cmd.model, ...(typeof cmd.lane === "string" ? { lane: cmd.lane } : {}) } : null;
+  return PHONE_COMMANDS.has(String(cmd.type)) ? (cmd as unknown as Command) : null;
+}
 
 let appVersion: Promise<string> | undefined;
 /** This Friday's version, as its package.json says. */

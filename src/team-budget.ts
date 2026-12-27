@@ -1,3 +1,5 @@
+import { fullOf } from "./crew-limits.js";
+import { LOOK_AGAIN_MS } from "./plan-readings.js";
 import { shortTokens } from "./tool-usage.js";
 import { MAIN_LANE, PRICES, type SessionEvent, type TeamBrief } from "./types.js";
 
@@ -60,6 +62,8 @@ export interface Hold {
   /** What it spent toward the cap it reached, and the cap: tokens, dollars or percent. */
   spent?: number;
   cap?: number;
+  /** Its tool doesn't say when its plan starts over: `until` is when Friday reads it again. */
+  look?: true;
 }
 
 /** The event that says it, in the room where its work waits, naming its lane there, as a tool switch is said (types.ts "team.budget"). */
@@ -234,8 +238,8 @@ export function holdOf(b: MateBudget | undefined, now: number, spent: { input: n
     if (usd >= b.usd) return { why: "usd", until: tomorrow(), spent: Math.round(usd * 100) / 100, cap: b.usd };
   }
   if (b.planPct) {
-    const over = windows.filter((w) => w.usedPercent !== null && w.usedPercent >= b.planPct!).sort((x, y) => (y.resetsAt ?? Infinity) - (x.resetsAt ?? Infinity))[0];
-    if (over) return { why: "plan", until: over.resetsAt ? over.resetsAt * 1000 : null, spent: Math.round(over.usedPercent!), cap: b.planPct };
+    const over = fullOf(windows, b.planPct, now);
+    if (over) return { why: "plan", until: over.resetsAt ?? now + LOOK_AGAIN_MS, spent: over.used, cap: b.planPct, ...(over.resetsAt ? {} : { look: true as const }) };
   }
   return null;
 }
@@ -252,13 +256,13 @@ export function holdLine(h: Hold, clock: (ts: number) => string = (ts) => clockI
   const at = h.until ? clock(h.until) : "";
   if (h.why === "quiet") return at ? `Paused till ${at} · quiet hours` : "Paused · quiet hours";
   if (h.why === "hours") return at ? `Paused till ${at} · outside its work hours` : "Paused · outside its work hours";
-  if (h.why === "plan") return `At ${h.spent}% of its plan's window${at ? ` · back at ${at}` : ""}`;
+  if (h.why === "plan") return `At ${h.spent}% of its plan's window${at ? ` · ${h.look ? "checks again" : "back"} at ${at}` : ""}`;
   return `Daily budget reached${at ? ` · back at ${at}` : ""}`;
 }
 
 /** What it says in the room, once, as it stops: why, that its queue is kept, and when it carries on. */
 export function holdText(name: string, h: Hold, clock: (ts: number) => string): string {
-  const when = h.until ? `It carries on at ${clock(h.until)}.` : "It carries on when its hours are changed.";
+  const when = h.look ? "It carries on once that is down again." : h.until ? `It carries on at ${clock(h.until)}.` : "It carries on when its hours are changed.";
   const why =
     h.why === "quiet"
       ? "its quiet hours have started"
@@ -330,8 +334,10 @@ export class CrewBudget {
   constructor(
     private d: {
       events: (sid: string) => Promise<readonly SessionEvent[]>;
-      /** Its tool's usage windows on that lane, as its runner last read them (EngineHub.usage). */
-      windows?: (sid: string, lane: string) => readonly PlanWindow[];
+      /** The usage windows of `tool` on that lane, as its runner last read them (EngineHub.usage): none where the lane runs another. */
+      windows?: (sid: string, lane: string, tool: string) => readonly PlanWindow[];
+      /** Its tool there asked what its plan stands at now, at most every few minutes (EngineHub.lookAgain); false when it isn't there. */
+      look?: (sid: string, lane: string, tool: string) => boolean;
       /** Claims a key once (Redis SET NX, a couple of days): false when it was already claimed. */
       claim: (key: string) => Promise<boolean>;
       /** Writes the line in the room, as Friday. */
@@ -353,9 +359,11 @@ export class CrewBudget {
         const s = spentOn(await this.d.events(p.sid).catch(() => []), p.lane, from);
         spent.input += s.input;
         spent.output += s.output;
-        if (b.planPct) windows.push(...(this.d.windows?.(p.sid, p.lane) ?? []));
+        if (b.planPct) windows.push(...(this.d.windows?.(p.sid, p.lane, t.tool) ?? []));
       }
       hold = holdOf(b, now, spent, priceOf(t), windows);
+      // Held, it takes no turn to learn from: read again, or a plan that has room again would go unnoticed.
+      if (hold?.why === "plan") places.some((p) => this.d.look?.(p.sid, p.lane, t.tool));
     }
     return hold;
   }
@@ -367,8 +375,13 @@ export class CrewBudget {
   async gate(t: BudgetMate, places: readonly { sid: string; lane: string }[], sid: string, lane: string, now = Date.now()): Promise<boolean> {
     const h = await this.hold(t, places, now);
     if (!h) return false;
-    const window = h.why === "tokens" || h.why === "usd" ? `day:${dayStart(t.budget!.tz, now)}` : `${h.why}:${h.until ?? "never"}`;
-    if (await this.d.claim(`${t.id}:${sid}:${lane}:${window}`).catch(() => false))
+    const day = dayStart(t.budget!.tz, now);
+    // A tool names its reset a few seconds apart each time it is read, so a reset is known by its half hour and the next one; and
+    // `look` moves on with every reading. One line all the same.
+    const half = Math.floor((h.until ?? 0) / 1_800_000);
+    const windows = h.why === "tokens" || h.why === "usd" ? [`day:${day}`] : h.look ? [`plan:${day}`] : h.why === "plan" ? [`plan:${half}`, `plan:${half + 1}`] : [`${h.why}:${h.until ?? "never"}`];
+    const first = await Promise.all(windows.map((w) => this.d.claim(`${t.id}:${sid}:${lane}:${w}`).catch(() => false)));
+    if (first.every(Boolean))
       await this.d.say(sid, { type: "team.budget", name: t.name, lane, why: h.why, until: h.until, text: holdText(t.name, h, (ts) => clockIn(ts, t.budget!.tz, now)) }).catch(() => undefined);
     return true;
   }

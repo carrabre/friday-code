@@ -94,4 +94,7 @@ test("closes made together are one card, a row each with where its work went; th
   assert.equal(run[0]!.branch, "friday/brain-a0e2");
   assert.deepEqual(closedRun(events, 4), [], "drawn by the first of them");
   assert.deepEqual(closedRun(events, 7).map((r) => r.title), ["Docs"], "after the person spoke, a card of its own");
+  // Thrown away on the person's word: said so, whatever was brought in from it before (Arun, 2026-12-24).
+  const gone = [events[0]!, ev(8, 90_000, { type: "thread.managed", sid: "b1", title: "Brain", fromName: "Claude Code", action: "closed", discarded: true, note: "its branch friday/brain-a0e2 stays" })];
+  assert.deepEqual(closedRun(gone, 8), [{ sid: "b1", title: "Brain", how: "discarded", branch: "friday/brain-a0e2" }]);
 });

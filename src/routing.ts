@@ -344,6 +344,8 @@ export interface ToolWindow {
   usedPercent: number | null;
   /** When it starts over, in unix seconds: one about to, with something left, is as good as free. */
   resetsAt?: number | null;
+  /** When its provider said so, in ms; absent when the runner didn't say. */
+  at?: number;
 }
 
 const usedOf = (windows: ToolWindow[], re: RegExp) => Math.max(-1, ...windows.filter((w) => re.test(`${w.kind} ${w.label ?? ""}`)).map((w) => w.usedPercent ?? -1));
@@ -409,19 +411,25 @@ export function routeTool(tool: EngineTool, tier: RouteTier, tierWhy: string, wi
   return { model: pick.model, ...effort, why, fit: pick };
 }
 
+/** Its plan this far used: a crew mate goes back to the cheapest model for everyday work. */
+const CREW_SPARE_AT = 80;
+
 /**
- * A crew mate's model: the cheapest with room, to save the plan's limits (Arun, 2026-12-08: "defgault them to the simplest model
- * or something to save usage limits"). It steps up only where the cheap one would cost more than it saves: after its last run
- * missed (one model up, as routeTool does), and for heavy work, which takes the usual pick.
+ * A crew mate's model. What the person or a teammate gives it to do takes the usual pick (Arun, 2026-12-26, to the middle model for
+ * real tasks: on the cheapest for everything, its numbers were wrong and its answers thin). A look (`look`: a routine, a check-in, a
+ * wake) and a light task take the cheapest with room, as does everyday work once the plan is mostly used (Arun, 2026-12-08: "to save
+ * usage limits"). A miss goes one model up, whatever it was.
  */
-export function crewPick(tool: EngineTool, tier: RouteTier, tierWhy: string, windows: ToolWindow[] = [], learned: Learned = {}, o: { repo?: string; kind?: string | null; missedOn?: string | null } = {}): { model: string; effort?: Effort; why: string; fit: ModelFit } | null {
+export function crewPick(tool: EngineTool, tier: RouteTier, tierWhy: string, windows: ToolWindow[] = [], learned: Learned = {}, o: { repo?: string; kind?: string | null; missedOn?: string | null; look?: boolean } = {}): { model: string; effort?: Effort; why: string; fit: ModelFit } | null {
   const ro: RouteOpts = { ...(o.repo ? { repo: o.repo } : {}), ...(o.kind ? { kind: o.kind } : {}), ...(o.missedOn ? { missedOn: o.missedOn } : {}) };
-  if (o.missedOn || tier === "heavy") return routeTool(tool, tier, tierWhy, windows, learned, ro);
+  const now = Date.now();
+  const spent = windows.some((w) => !/fable/i.test(`${w.kind} ${w.label ?? ""}`) && (w.usedPercent ?? 0) >= CREW_SPARE_AT && !(w.resetsAt && w.resetsAt * 1000 - now < RESET_SOON_MS));
+  if (o.missedOn || tier === "heavy" || (tier === "standard" && !o.look && !spent)) return routeTool(tool, tier, tierWhy, windows, learned, ro);
   const open = fitModels(tool, tier, windows, learned, { ...(o.repo ? { repo: o.repo } : {}), ...(o.kind ? { kind: o.kind } : {}) }).filter((f) => !f.out);
   if (!open.length) return null;
   const low = open.reduce((a, b) => (b.cost < a.cost ? b : a));
   const effort = EFFORT_TOOLS.has(tool) ? ({ effort: "low" } as const) : {};
-  return { model: low.model, ...effort, why: `${tierWhy} · a crew mate: the cheapest, ${nameOf(tool, low.model)}, to save limits`, fit: { ...low, ...effort } };
+  return { model: low.model, ...effort, why: `${o.look ? "a routine look" : tierWhy} · a crew mate: the cheapest, ${nameOf(tool, low.model)}, to save limits`, fit: { ...low, ...effort } };
 }
 
 /**
@@ -455,6 +463,8 @@ export interface ToolOption {
   ready: boolean;
   fullest: number | null;
   windows?: ToolWindow[];
+  /** Signed in with an API key, paid for by use, not a plan. */
+  metered?: boolean;
 }
 
 export interface ToolRank {

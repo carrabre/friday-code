@@ -71,7 +71,7 @@ export function LearnedLine({ identity, ev, events, sid, replaying }: { identity
   return (
     <div className={`kn-learned${done ? " is-undone" : ""}`} title={b.lines.join("\n")}>
       <BookOpenIcon aria-hidden="true" />
-      <span className="kn-learned-who">{done ? "Undone:" : "Saved to memory"}</span>
+      <span className="kn-learned-who">{done ? "Undone:" : b.crew ? "Saved for every mate" : "Saved to memory"}</span>
       <span className="kn-learned-what">{said}</span>
       {!done && !replaying && (
         <button type="button" className="kn-undo" disabled={busy} onClick={() => void undo()}>

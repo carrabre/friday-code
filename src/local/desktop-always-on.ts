@@ -21,6 +21,8 @@ interface Prefs {
   quit?: QuitPref;
   /** Keep the crew running while plugged in (on unless turned off). */
   plugged?: boolean;
+  /** Stay awake the whole time it is plugged in, so the crew can be reached with nothing due (off unless chosen). */
+  stay?: boolean;
   /** Launch at login was asked about (the in-app card, or the setting changed). */
   loginAsked?: boolean;
   /** The tray's "still running" balloon was shown once (Windows). */
@@ -31,6 +33,7 @@ export interface AlwaysOnState {
   login: { on: boolean; asked: boolean };
   quit: QuitPref;
   plugged: boolean;
+  stay: boolean;
   onBattery: boolean;
   /** The computer is being kept awake for the crew now. */
   awake: boolean;
@@ -126,7 +129,7 @@ export function registerAlwaysOn(deps: {
   let blocker: number | null = null;
   /** caffeinate -s on a Mac: the system kept from sleeping while on power, as `pmset` has it, alongside Electron's blocker. */
   let caffeinate: ChildProcess | null = null;
-  const pluggedWanted = () => wantsPluggedAwake({ setting: read().plugged !== false, onBattery: powerMonitor.isOnBatteryPower(), crew });
+  const pluggedWanted = () => wantsPluggedAwake({ setting: read().plugged !== false, stay: read().stay === true, onBattery: powerMonitor.isOnBatteryPower(), crew });
   // The one keep-awake on this computer (overview audit, 2026-12-12: desktop.ts held a second blocker of its own for away mode).
   let awayWants = false;
   const syncPlugged = () => {
@@ -288,7 +291,7 @@ export function registerAlwaysOn(deps: {
 
   const state = (): AlwaysOnState => {
     const p = read();
-    return { login: { on: loginOn(), asked: !!p.loginAsked }, quit: p.quit ?? "ask", plugged: p.plugged !== false, onBattery: powerMonitor.isOnBatteryPower(), awake: blocker !== null, crew, platform: process.platform };
+    return { login: { on: loginOn(), asked: !!p.loginAsked }, quit: p.quit ?? "ask", plugged: p.plugged !== false, stay: p.stay === true, onBattery: powerMonitor.isOnBatteryPower(), awake: blocker !== null, crew, platform: process.platform };
   };
   ipcMain.handle("friday:always-on", async (e) => {
     if (!deps.trusted(e)) return null;
@@ -297,7 +300,7 @@ export function registerAlwaysOn(deps: {
   });
   ipcMain.handle("friday:always-on-set", async (e, patch: unknown) => {
     if (!deps.trusted(e) || !patch || typeof patch !== "object") return null;
-    const p = patch as { login?: unknown; quit?: unknown; plugged?: unknown; loginAsked?: unknown };
+    const p = patch as { login?: unknown; quit?: unknown; plugged?: unknown; stay?: unknown; loginAsked?: unknown };
     if (typeof p.login === "boolean") {
       try {
         setLogin(p.login);
@@ -308,10 +311,9 @@ export function registerAlwaysOn(deps: {
     }
     if (p.loginAsked === true) write({ loginAsked: true });
     if (p.quit === "ask" || p.quit === "keep" || p.quit === "quit") write({ quit: p.quit });
-    if (typeof p.plugged === "boolean") {
-      write({ plugged: p.plugged });
-      syncPlugged();
-    }
+    if (typeof p.plugged === "boolean") write({ plugged: p.plugged });
+    if (typeof p.stay === "boolean") write({ stay: p.stay });
+    if (typeof p.plugged === "boolean" || typeof p.stay === "boolean") syncPlugged();
     return state();
   });
 

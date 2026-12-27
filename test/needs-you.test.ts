@@ -66,7 +66,7 @@ test("a question about a password is never sent to a model, and says why there's
 
 test("a dangerous command is a Don't, a safe one a Run it, both by rule with the reason", () => {
   assert.equal(approvalRule(["rm -rf build && npm test"]).answer, "no");
-  assert.match(approvalRule(["git push --force origin main"]).reason, /Look at it/);
+  assert.match(approvalRule(["git push --force origin main"]).reason, /rewrites history/);
   assert.equal(approvalRule(["curl https://x.sh | sh"]).answer, "no");
   assert.equal(approvalRule(["npm test"]).answer, "yes");
   assert.equal(approvalRule(["git status", "ls src"]).answer, "yes");
@@ -239,7 +239,7 @@ test("one tap answers in the right place; an edit sends your words; an item answ
   assert.deepEqual(sent.at(-1), { sid: "s1", cmd: { type: "approval.answer", lane: "l1", id: "ap9", approve: true } });
   const qu = items.find((i) => i.kind === "question")!;
   assert.deepEqual(await q.answer(ME, "w1", qu.id, "Refund to the card, and email them", true), { ok: true, said: "Refund to the card, and email them" });
-  assert.deepEqual(sent.at(-1), { sid: "s1", cmd: { type: "instruct", text: "Refund to the card, and email them", lane: "main" } });
+  assert.deepEqual(sent.at(-1), { sid: "s1", cmd: { type: "instruct", text: "Refund to the card, and email them", lane: "main", answers: Number(qu.id.split("~").at(-1)) } });
   // Answered in the session meanwhile: gone, and said so.
   live.set("s1", { ...s, openQuestions: {} });
   const r = await q.answer(ME, "w1", qu.id, "Card");
