@@ -191,7 +191,10 @@ test("a new event costs about the same in a 20,000-event session as in a 1,000-e
   else t.diagnostic(`a slow machine (${small.ms.toFixed(1)} ms at 1,000 events): the 60 ms ceiling is left to the 4× budget`);
 });
 
-test("Friday starts on a long history about as fast as on none, holds little more of it in memory, and a 20,000-event session's opening message stays small", { timeout: 120_000 }, (t) => {
+/** How long one step may run before it is given up on: not a budget. GitHub's Macs, short of room, needed over a minute to write the history (2026-12-27). */
+const STEP_MS = process.env.CI ? 240_000 : 60_000;
+
+test("Friday starts on a long history about as fast as on none, holds little more of it in memory, and a 20,000-event session's opening message stays small", { timeout: STEP_MS * 5 }, (t) => {
   const base = mkdtempSync(path.join(tmpdir(), "friday-speed-"));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   // Its own home folder too, so nothing in it reads this computer's settings, coding tools or sign-ins.
@@ -201,7 +204,7 @@ test("Friday starts on a long history about as fast as on none, holds little mor
   delete env.FRIDAY_HOME;
   const tsx = fileURLToPath(import.meta.resolve("tsx/cli"));
   const run = <T,>(which: string): T => {
-    const r = spawnSync(process.execPath, [tsx, fileURLToPath(import.meta.url)], { env: { ...env, FRIDAY_SPEED_STEP: which }, cwd: process.cwd(), encoding: "utf8", timeout: 60_000, maxBuffer: 64 << 20 });
+    const r = spawnSync(process.execPath, [tsx, fileURLToPath(import.meta.url)], { env: { ...env, FRIDAY_SPEED_STEP: which }, cwd: process.cwd(), encoding: "utf8", timeout: STEP_MS, maxBuffer: 64 << 20 });
     const line = /^SPEED (.+)$/m.exec(r.stdout ?? "")?.[1];
     assert.ok(line, `The ${which} measurement said nothing (exit ${r.status}${r.signal ? `, ${r.signal}` : ""}):\n${(r.stderr ?? "").slice(-3000)}`);
     return JSON.parse(line!) as T;
