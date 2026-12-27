@@ -18,8 +18,8 @@ export async function fileHash(file: string): Promise<string> {
 }
 
 const ENDS = /\.(?:png|jpe?g|gif|webp|svg|avif|mp4|mov|webm|m4v)(?![\w-]|\.\w)/gi;
-/** Where a full path starts in a line: after nothing a path would go on from. */
-const STARTS = /(?<![\w./\\~:-])(?:~?\/|[A-Za-z]:[\\/])/g;
+/** Where a full path starts in a line: after nothing a path would go on from. A Windows one in a link may have its \ as %5C. */
+const STARTS = /(?<![\w./\\~:-])(?:~?\/|[A-Za-z]:(?:[\\/]|%5[Cc]))/g;
 /** Every picture or video a log names, latest first: whole strings, a command's words, and in a line of text each path that could end there (spaces and all). */
 function namedFiles(bodies: readonly string[], roots: readonly string[], most: number): Set<string> {
   const out = new Set<string>();

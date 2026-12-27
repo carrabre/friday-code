@@ -2,12 +2,13 @@
 // session's folder, and never where its path already says it.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { takesHooks } from "../src/runner/stop-hook.js";
 
 test("asked once for one file, in the session's folder; again only when the file has changed; not at all where its path says it", async (t) => {
-  const dir = await realpath(await mkdtemp(path.join("/tmp", "friday-tool-version-")));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "friday-tool-version-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = path.join(dir, "log");
   const bin = path.join(dir, "claude.mjs");

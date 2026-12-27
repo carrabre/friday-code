@@ -1426,9 +1426,8 @@ export async function restoreLane(dir: string, copyOf?: string, branch?: string,
       console.warn(`[worktrees] couldn't put back the work saved for ${top}; it is kept on ${saved.ref}`);
       if (whole) {
         // Nothing in it but the branch: taken away again, so the next look finds it as put away as this one did.
-        await inWorktreeLine(rec.root, () => git(rec!.root, ["worktree", "remove", "--force", top])).catch(async () => {
-          if (await unlinkDeps(top).catch(() => false)) await rm(top, { recursive: true, force: true, maxRetries: 3 });
-        }).catch(() => {});
+        // Its dependency links first, as links (dropWorktree): git met them on the way on Windows, and left the folder there.
+        if (await unlinkDeps(top).catch(() => false)) await inWorktreeLine(rec.root, () => git(rec!.root, ["worktree", "remove", "--force", top])).catch(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })).catch(() => {});
         throw new Error(`Its copy was put away while it waited, and the work in it couldn't be put back. It's kept on ${saved.ref}.`);
       }
     }

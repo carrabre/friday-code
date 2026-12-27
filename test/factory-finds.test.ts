@@ -12,7 +12,7 @@ import { callHost } from "../src/runner/local-api.js";
 
 const host = <T>(method: string, params: Record<string, unknown>) => callHost(method, params, { user: { id: "u", name: "Ada" }, runners: null as never, server: "http://localhost:0" } as never) as Promise<T>;
 
-const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "friday-finds-")));
+const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "friday-finds-")));
 const pathWas = process.env.PATH;
 after(() => {
   process.env.PATH = pathWas;

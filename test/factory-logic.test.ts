@@ -10,7 +10,7 @@ import { newStep, type FactoryItem, type FactoryView, type FoundWork } from "../
 import type { FoundItem } from "../src/found-work.js";
 
 process.env.FRIDAY_FACTORY_LOOK_MS = "150";
-const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "friday-factory-logic-")));
+const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "friday-factory-logic-")));
 test.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 const nap = (n: number) => new Promise((r) => setTimeout(r, n));
 
