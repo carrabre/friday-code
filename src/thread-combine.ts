@@ -233,6 +233,17 @@ export class ThreadCombine {
     return { ok: true };
   }
 
+  /**
+   * A thread's work is being thrown away: a Bring together it is part of stops, so that work can't land after. "landing" when its
+   * commit is being made this moment (nothing is stopped); "stopped" when one was; null when none had it.
+   */
+  async without(sid: string, child: string): Promise<"stopped" | "landing" | null> {
+    const j = this.jobs.get(sid);
+    if (!j || FINAL.includes(j.view.state) || !j.view.steps.some((s) => s.kind === "merge" && s.mark !== "skip" && s.thread?.sid === child)) return null;
+    if (j.view.state === "committing") return "landing";
+    return (await this.act(sid, "stop")).ok ? "stopped" : null;
+  }
+
   /** The person's say: commit (or commit and open a pull request) with this message, run the checks again, stop, or undo the commit. */
   async act(sid: string, action: "commit" | "pr" | "recheck" | "stop" | "undo", message?: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const j = this.jobs.get(sid);
@@ -292,6 +303,8 @@ export class ThreadCombine {
   }
 
   private async show(j: Job) {
+    // Stopped while a step was still finishing: that step doesn't set it going again, or the header said "Bringing" for good.
+    if (j.stopped) j.view.state = "stopped";
     await this.deps.show(j.sid, structuredClone(j.view));
   }
 
@@ -345,6 +358,8 @@ export class ThreadCombine {
     }
     await this.show(j);
     await inWorktreeLine(j.target, () => git(j.target, ["worktree", "add", "-q", "--detach", j.dir, j.base], { timeout: 300_000 }));
+    // Stopped before its folder was made: taken away again, since Stop found none to take.
+    if (j.stopped) return void (await this.cleanup(j));
     const modules = path.join(j.target, "node_modules");
     if (await exists(modules)) await symlink(await realpath(modules).catch(() => modules), path.join(j.dir, "node_modules"), "junction").catch(() => {});
     const id = await who(j.dir);
@@ -378,6 +393,7 @@ export class ThreadCombine {
           j.view.state = "settling";
           s.note = `Conflict in ${path.basename(file)} · fixing`;
           await this.show(j);
+          if (j.stopped) return;
           settled = await new Promise<Settled | null>((resolve) => {
             j.waitSettle = { file, conflicted: parsed, ours: oursFrom, theirs: t.title, resolve };
             void this.deps.ask(j.sid, { id: j.view.id, file, text: conflictExcerpt(relabel(text, oursFrom, t.title)), ours: oursFrom, theirs: t.title, path: full, hunks: parsed?.hunks.length ?? 0 });

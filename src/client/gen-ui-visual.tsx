@@ -4,6 +4,7 @@ import type { UiCard, VisualAs, VisualItem } from "../gen-ui-model.js";
 import { openItem } from "./gen-ui-open.js";
 import { Icon, type IconName } from "./icons.js";
 import { PICK_JS } from "./page-pick.js";
+import { askDeleted, usePictureGone } from "./picture-gone.js";
 import { csvRows, DocCtx, DOC_PARTS, PageFrame, Sheet, type DocLinks } from "./WorkPanels.js";
 import { Button } from "./components/affect/button.js";
 import "./gen-ui-visual.css";
@@ -57,6 +58,20 @@ function useText(url: string, on: boolean): { text: string | null; failed: strin
 export type ItemSize = "inline" | "tile" | "big";
 type ItemProps = { item: VisualItem; sid: string; invite: string; roots: string[]; size: ItemSize; /** A page that can say what is under a marked part (canvas-pane.tsx). */ pickable?: boolean };
 
+/** A shown picture; gone since, it says so, and whether the person deleted it (picture-gone.tsx), never a broken image. */
+function ShownImage({ src, label, size }: { src: string; label: string; size: string }) {
+  const deleted = usePictureGone(src);
+  const [bad, setBad] = useState("");
+  if (deleted || bad === src)
+    return (
+      <div className={`vz-gone vz-${size}`} role="img" aria-label={`${label}: ${deleted ? "deleted" : "not there any more"}`}>
+        <Icon name="image" size={16} />
+        <span>{deleted ?? "It isn't there any more."}</span>
+      </div>
+    );
+  return <img className={`vz-img vz-${size}`} src={src} alt={label} loading="lazy" draggable={false} onError={() => askDeleted(src, () => setBad(src))} />;
+}
+
 /** One shown item, drawn as what it is, at the size asked: in the chat, on a card, or full size. */
 export function ItemView({ item, sid, invite, roots, size, pickable }: ItemProps) {
   const src = item.path ? fileSrc(sid, invite, item.path) : "";
@@ -79,7 +94,7 @@ export function ItemView({ item, sid, invite, roots, size, pickable }: ItemProps
     );
   switch (item.as) {
     case "image":
-      return <img className={`vz-img vz-${size}`} src={src} alt={item.label} loading="lazy" draggable={false} />;
+      return <ShownImage src={src} label={item.label} size={size} />;
     case "video":
       return size === "tile" ? (
         <span className="vz-video-tile">

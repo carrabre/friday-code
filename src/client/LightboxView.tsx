@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { Icon } from "./icons.js";
 import { useNote, type LightboxPicture } from "./Lightbox.js";
+import { askDeleted, useDeletePicture, usePictureGone } from "./picture-gone.js";
 import { canOpenFile, canShowFile, copyImage, isAbsolutePath, pictureMenu, plainPath, savePicture, showFile, showInLabel, type PictureTarget } from "./picture-actions.js";
 import { isVideo } from "./picture-url.js";
 import { ContextMenu, MenuButton, surfaceOpen } from "./ui.js";
@@ -214,7 +215,11 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
       (e: Error) => say(e?.message || "That didn't work."),
     );
   // Open in default app and Copy path go under ⋯; Copy, Save and Show in Finder stand on the bar (all under ⋯ in a narrow window).
-  const rest = () => pictureMenu(target, say).filter((m) => m && "label" in m && (narrow || !/^(Copy image|Save as…|Show in )/.test(m.label)));
+  const { item: del, ui: delAsk } = useDeletePicture(target, say, onClose);
+  const deleted = usePictureGone(pic.src);
+  const missing = bad || !!deleted;
+  const failed = () => askDeleted(shown, () => setBad(true));
+  const rest = () => pictureMenu(target, say, undefined, missing ? undefined : del).filter((m) => m && "label" in m && (narrow || !/^(Copy image|Save as…|Show in )/.test(m.label)));
   const restCount = rest().length;
   const pct = Math.round(view.s * 100);
 
@@ -230,7 +235,7 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
           </span>
         </div>
         <div className="pbox-tools" role="toolbar" aria-label="Picture">
-          {!video && !bad && nat && (
+          {!video && !missing && nat && (
             <span className="pbox-group" role="group" aria-label="Zoom">
               <button type="button" className="pbox-btn" aria-label="Zoom out" title="Zoom out (−)" disabled={!zoomed} onClick={() => zoomTo(view.s / 1.25)}>
                 <Icon name="minus" size={15} />
@@ -246,11 +251,11 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
           {!narrow && (
             <>
               {!video && (
-                <button type="button" className="pbox-btn" aria-label="Copy image" title="Copy image" disabled={bad} onClick={run(() => copyImage(target.src), "Image copied")}>
+                <button type="button" className="pbox-btn" aria-label="Copy image" title="Copy image" disabled={missing} onClick={run(() => copyImage(target.src), "Image copied")}>
                   <Icon name="copy" size={15} />
                 </button>
               )}
-              <button type="button" className="pbox-btn" aria-label="Save as…" title="Save as…" disabled={bad} onClick={run(() => savePicture(target))}>
+              <button type="button" className="pbox-btn" aria-label="Save as…" title="Save as…" disabled={missing} onClick={run(() => savePicture(target))}>
                 <Icon name="download" size={15} />
               </button>
               {canShowFile(target) && (
@@ -277,18 +282,18 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
         </>
       )}
       <div ref={stage} className="pbox-stage">
-        {bad ? (
+        {missing ? (
           <div className="pbox-gone" onClick={(e) => e.stopPropagation()}>
             <Icon name="image" size={22} />
-            <span>
-              {name || fileName} isn't on this computer, or isn't finished yet.
-            </span>
-            <button type="button" className="pbox-again" onClick={() => (setBad(false), setTries((n) => n + 1))}>
-              Try again
-            </button>
+            <span>{deleted ? `${name || fileName}: ${deleted}` : `${name || fileName} isn't on this computer, or isn't finished yet.`}</span>
+            {!deleted && (
+              <button type="button" className="pbox-again" onClick={() => (setBad(false), setTries((n) => n + 1))}>
+                Try again
+              </button>
+            )}
           </div>
         ) : video ? (
-          <video key={shown} src={shown} className="pbox-video" controls autoPlay playsInline aria-label={name || "Video"} onClick={(e) => e.stopPropagation()} onError={() => setBad(true)} />
+          <video key={shown} src={shown} className="pbox-video" controls autoPlay playsInline aria-label={name || "Video"} onClick={(e) => e.stopPropagation()} onError={failed} />
         ) : (
           <img
             key={shown}
@@ -298,7 +303,7 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
             className={`pbox-img${vector ? " vector" : ""}${nat ? "" : " sizing"}`}
             style={nat ? { width: nat.w, height: nat.h, transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.s})` } : undefined}
             onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth || 800, h: e.currentTarget.naturalHeight || 600 })}
-            onError={() => setBad(true)}
+            onError={failed}
             onClick={(e) => {
               e.stopPropagation();
               // A press that dragged the picture about, or the second finger of a pinch, isn't a click.
@@ -321,9 +326,10 @@ export default function LightboxView({ src, alt, path: onePath, onClose, items, 
       </div>
       {menu && (
         <div onClick={(e) => e.stopPropagation()}>
-          <ContextMenu at={menu} compact items={() => pictureMenu(target, say)} onClose={() => setMenu(null)} />
+          <ContextMenu at={menu} compact items={() => pictureMenu(target, say, undefined, del)} onClose={() => setMenu(null)} />
         </div>
       )}
+      {delAsk && <div onClick={(e) => e.stopPropagation()}>{delAsk}</div>}
       {note}
     </div>,
     document.body,

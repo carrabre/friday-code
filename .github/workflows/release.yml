@@ -134,6 +134,8 @@ jobs:
             echo "::warning::No UPDATES_TOKEN: this build updates from $GITHUB_REPOSITORY, and its feed is published here."
           fi
           if [ "$RUNNER_OS" = "macOS" ]; then
+            # Both Mac apps are built on this one computer: the speech and screen lock helpers are needed for each chip.
+            export FRIDAY_HEAR_TARGETS=mac-arm64,mac-x64
             if [ -n "$MAC_CERT" ] && [ -n "$APPLE_KEY" ]; then
               export CSC_LINK="$MAC_CERT" CSC_KEY_PASSWORD="$MAC_CERT_PASSWORD"
               # notarytool opens APPLE_API_KEY as a file, so the secret (the .p8 itself, or its base64) is written to one.
@@ -190,6 +192,21 @@ jobs:
             [ "$try" = 3 ] && exit 1
             echo "::warning::The build failed (try $try of 3); trying again in 30 s."
             sleep 30
+          done
+
+      # "Lock the screen" is only offered where its helper is in the app. Without a compiler the build goes on and only says so,
+      # so the app as packed is looked at here: a release without the helper stops.
+      - name: Check the screen lock is in the app
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) apps=(release/mac*/Friday.app/Contents/Resources) name=friday-apart ;;
+            Windows) apps=(release/win*-unpacked/resources) name=friday-apart.exe ;;
+            *) apps=(release/linux*-unpacked/resources) name=friday-apart ;;
+          esac
+          for a in "${apps[@]}"; do
+            if [ ! -s "$a/hear/$name" ]; then echo "::error::$a has no hear/$name: Lock the screen would be missing from this release."; exit 1; fi
+            echo "$a/hear/$name: there"
           done
 
       # The Windows installer is checked for a valid signature before it's attached: v0.4.20 went out unsigned while the

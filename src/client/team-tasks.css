@@ -47,8 +47,8 @@
    still faintly there but no word behind them legible, and solid where the system asks for less transparency (Arun,
    2026-11-18: "ensure the team tasks thing isnt transparent and is not too opaque"). The selectors outweigh style.css's
    floating-surface rule. */
-html.glass.dark { --tt2-float: rgb(32 32 36 / .9); }
-html.glass:not(.dark) { --tt2-float: rgb(255 255 255 / .9); }
+html.glass.dark { --tt2-float: #28282c; }
+html.glass:not(.dark) { --tt2-float: #ffffff; }
 @media (prefers-reduced-transparency: reduce) {
   html.glass.dark { --tt2-float: #232327; }
   html.glass:not(.dark) { --tt2-float: #ffffff; }

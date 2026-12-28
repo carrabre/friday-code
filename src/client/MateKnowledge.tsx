@@ -19,7 +19,7 @@ import "./mate-knowledge.css";
  */
 
 type Section = { name: string; count: number; people?: string[] };
-type View = { sources: KnowledgeSource[]; max: number; sections: Section[]; changes: number; learned: MemoryChange[] };
+type View = { sources: KnowledgeSource[]; max: number; sections: Section[]; changes: number; learned: MemoryChange[]; /** What every mate knows (crew-facts.ts). */ crew?: { id: string; text: string; by: string; at: number }[] };
 type Line = { kind: "same" | "add" | "del"; text: string };
 
 const KIND_ICON = { file: FileTextIcon, link: GlobeIcon, folder: FolderIcon, note: StickyNoteIcon } as const;
@@ -243,6 +243,29 @@ export function MateKnowledge({ identity, id, name, onMemory }: { identity: Iden
           </button>
         ))}
       </div>
+
+      {!!v?.crew?.length && (
+        <>
+          <div className="kn-head">
+            <h3>Every mate knows</h3>
+          </div>
+          <ul className="kn-list" aria-label="What every mate knows">
+            {v.crew.map((f) => (
+              <li key={f.id} className="kn-src kn-learn">
+                <span className="kn-src-text">
+                  <b title={f.text}>{f.text}</b>
+                  <small>
+                    {f.by} · {whenShort(f.at)}
+                  </small>
+                </span>
+                <button type="button" className="kn-undo-btn" aria-label={`Forget: ${f.text}`} disabled={!!busy} onClick={() => void send("Forgetting it…", {}, `/knowledge/crew-${f.id}`, "DELETE")}>
+                  Forget
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       <div className="kn-ask">
         <b id="kn-ask-label">Ask before saving facts</b>

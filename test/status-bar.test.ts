@@ -155,7 +155,7 @@ test("out of usage or signed out, with its work carried on by another agent, the
   const { carriedOn } = await import("../src/limit-reset.js");
   const at = (seq: number, body: SessionEvent["body"], lane?: string): SessionEvent => ({ seq, ts: Date.now() - 60_000 + seq, actor: { id: "a", name: "A", kind: "agent" }, body, ...(lane ? { lane } : {}) }) as SessionEvent;
   const lane = { type: "lane.added", lane: { id: "codex", name: "Codex", agent: null, control: { kind: "open" }, controlMode: "ask", trigger: { kind: "manual" } } } as SessionEvent["body"];
-  const base = [at(1, lane), at(2, { type: "run.started", causedBy: 0 }), at(3, { type: "run.ended", outcome: "error", error: "5-hour limit reached ∙ resets 3pm" })];
+  const base = [at(1, lane), at(2, { type: "run.started", causedBy: 0 }), at(3, { type: "run.ended", outcome: "error", error: "5-hour limit reached. Try again in 2 hours." })];
   const alone = project("s", base);
   assert.match(runLine(alone, [], 0).text, /^Out of usage until /, "nobody has its work yet: out of usage, until when, never a red Stopped");
   const carried = project("s", [...base, at(4, { type: "run.started", causedBy: 0 }, "codex"), at(5, { type: "run.ended", outcome: "done" }, "codex")]);

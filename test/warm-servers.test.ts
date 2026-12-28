@@ -15,10 +15,17 @@ const argv = process.argv.slice(2);
 const note = (o) => appendFileSync(process.env.NOTES, JSON.stringify(o) + "\\n");
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 note({ start: argv });
+const began = Date.now();
 createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   if (m.type === "control_request") {
     const answer = (more) => out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, ...more } });
+    if (m.request.subtype === "mcp_toggle") {
+      note({ [m.request.enabled ? "on" : "off"]: m.request.serverName });
+      // A connector is heard of a moment after the start.
+      return answer(/^claude/.test(m.request.serverName) && Date.now() - began < 400 ? { subtype: "error", error: "Server not found" } : {});
+    }
+    if (m.request.subtype === "mcp_status") return answer({ response: { mcpServers: [{ name: "paper", status: "connected", tools: [{ name: "draw" }] }, { name: "claude.ai Gmail", status: "needs-auth" }] } });
     if (m.request.subtype !== "mcp_set_servers") return answer({});
     note({ servers: m.request.servers });
     if (process.env.HOW === "refuses") return answer({ subtype: "error", error: "Unsupported control request subtype: mcp_set_servers" });
@@ -121,4 +128,24 @@ test("stopped while they connect, the message is never read, and the process tak
   assert.ok(await r.turn("second").over);
   assert.deepEqual((await r.notes()).map((x) => x.read).filter(Boolean), ["second"]);
   assert.equal((await r.notes()).filter((x) => x.start).length, 1);
+});
+
+test("what it goes without is told to it once it runs, and let in during a turn without another start", async (t) => {
+  const { warm, notes, turn } = rig(t, "takes");
+  assert.equal(await warm.allow(["paper"]), null, "nothing is kept yet: they are there when one starts");
+  warm.without(["paper", "claude.ai Gmail", "friday"]);
+  const first = await turn("one").over;
+  const told = (await notes()).slice(1);
+  assert.deepEqual(told.slice(0, 3), [{ off: "paper" }, { off: "claude.ai Gmail" }, { servers: {} }], "before the turn, and one Friday hands it isn't handed over");
+  await new Promise((r) => setTimeout(r, 1_200));
+  const gmail = (await notes()).filter((n) => n.off === "claude.ai Gmail").length;
+  assert.ok(gmail > 1, "told again until the connector is known");
+  await new Promise((r) => setTimeout(r, 400));
+  const before = await notes();
+  assert.equal(before.filter((n) => n.off === "claude.ai Gmail").length, gmail, "and not after");
+  assert.deepEqual(await warm.allow(["paper", "claude.ai Gmail"]), [{ name: "paper", status: "connected", tools: ["draw"] }, { name: "claude.ai Gmail", status: "needs-auth", tools: [] }]);
+  assert.deepEqual((await notes()).slice(before.length), [{ on: "paper" }, { on: "claude.ai Gmail" }]);
+  await warm.allow(["friday"]);
+  assert.deepEqual((await notes()).findLast((n) => n.servers), { servers: FRIDAY }, "one Friday hands it is handed over now");
+  assert.equal(await turn("two").over, first, "the same process all along");
 });

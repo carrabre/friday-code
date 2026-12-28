@@ -400,3 +400,37 @@ test("a web search is drawn with what it looked for, which Codex fills in only a
   const opened2 = page.find((o) => o.kind === "message") as Extract<AdapterOut, { kind: "message" }>;
   assert.deepEqual(JSON.parse(opened2.toolCalls[0]!.arguments), { query: "", url: "https://developers.meethue.com/" });
 });
+
+test("Windows, the screen locked: in Manual and Plan it is asked before each command, as its own sandbox can't start there; off again, as it was", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "friday-codex-lock-"));
+  const state = process.env.FRIDAY_STATE_DIR;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  process.env.FRIDAY_STATE_DIR = dir;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  t.after(async () => {
+    Object.defineProperty(process, "platform", platform);
+    if (state === undefined) delete process.env.FRIDAY_STATE_DIR;
+    else process.env.FRIDAY_STATE_DIR = state;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const how = (spec: Partial<TurnSpec>) => (({ sandboxPolicy, approvalPolicy }) => [sandboxPolicy.type, approvalPolicy])(opened(spec).last().params);
+  const lock = (locked: boolean) => writeFile(path.join(dir, "computer-use.json"), JSON.stringify({ on: false, locked }));
+  const asks: Partial<TurnSpec>[] = [{ mode: "plan", ask: true }, { mode: "edits", ask: true }];
+  for (const s of asks) assert.deepEqual(how(s), ["readOnly", "on-request"]);
+  await lock(true);
+  for (const s of asks) assert.deepEqual(how(s), ["dangerFullAccess", "untrusted"]);
+  assert.deepEqual(how({ mode: "plan" }), ["readOnly", "never"], "nobody to ask: what can't be sandboxed doesn't run");
+  assert.deepEqual(how({ mode: "full" }), ["dangerFullAccess", "on-request"], "where it may write it has no sandbox on Windows anyway");
+  // Asked, and a no is a no; a change to a file is never made in Plan.
+  const plan = opened({ mode: "plan", ask: true });
+  const q = plan.say({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId: "t", itemId: "c", command: "dir", startedAtMs: 1 } }).find((o) => o.kind === "ask") as { reply(allow: boolean): void };
+  q.reply(false);
+  assert.deepEqual(plan.last(), { id: 7, result: { decision: "decline" } });
+  plan.say({ id: 8, method: "item/fileChange/requestApproval", params: { threadId: "thr_1", turnId: "t", itemId: "e", startedAtMs: 1 } });
+  assert.deepEqual(plan.last(), { id: 8, result: { decision: "decline" } });
+  Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+  assert.deepEqual(how(asks[0]!), ["readOnly", "on-request"], "Windows alone");
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  await lock(false);
+  for (const s of asks) assert.deepEqual(how(s), ["readOnly", "on-request"]);
+});

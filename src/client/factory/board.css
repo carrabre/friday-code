@@ -1,0 +1,24 @@
+/* The Factory's canvas (board.tsx): a dotted ground that scrolls, and over it the zoom, the small map and what the page puts in a corner. */
+.fc-board { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--panel); }
+.fc-board-port { flex: 1; min-width: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; cursor: grab; outline: none; }
+.fc-board-port::-webkit-scrollbar { display: none; }
+.fc-board-port[data-held] { cursor: grabbing; user-select: none; }
+.fc-board-space { position: relative; overflow: clip; background-image: radial-gradient(var(--border) 1px, transparent 1px); }
+.fc-board-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.fc-board-corner { position: absolute; left: 12px; top: 12px; display: flex; gap: 4px; }
+.fc-board-foot { position: absolute; left: 0; right: 0; bottom: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 16px; pointer-events: none; }
+.fc-board-foot > * { pointer-events: auto; }
+.fc-board-bar { display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 12px; background: var(--card); box-shadow: 0 0 0 1px var(--border), 0 8px 24px rgb(0 0 0 / .08); }
+.fc-board-bar > i { width: 1px; height: 18px; margin: 0 4px; background: var(--border); }
+.fc-board-bar button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 9px; border: 0; border-radius: var(--r-md); background: none; color: var(--text-muted); font: 500 13px/20px var(--font); white-space: nowrap; cursor: pointer; }
+.fc-board-bar button:has(svg) { padding: 0; }
+.fc-board-bar button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.fc-board-bar button:disabled { opacity: .45; cursor: default; }
+.fc-board-bar button:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.fc-board-bar .fc-board-pct { min-width: 54px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.fc-board-mini { position: absolute; left: 14px; bottom: 14px; width: 168px; height: 104px; border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: 0 0 0 1px var(--border), 0 8px 24px rgb(0 0 0 / .08); cursor: pointer; }
+.fc-board-mini i { position: absolute; border-radius: 2px; background: var(--border-strong); }
+.fc-board-mini i[data-tone="on"] { background: color-mix(in srgb, var(--acc) 60%, var(--card)); }
+.fc-board-mini i[data-tone="need"] { background: var(--amber); }
+.fc-board-mini em { position: absolute; left: 0; top: 0; border-radius: 4px; box-shadow: 0 0 0 1.5px var(--acc), 0 0 0 400px color-mix(in srgb, var(--ink) 7%, transparent); pointer-events: none; }
+@container fc (max-width: 1040px) { .fc-board-mini { display: none; } }

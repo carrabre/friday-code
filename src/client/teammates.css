@@ -1406,12 +1406,15 @@ button.mt-tab { padding: 0 10px; border: 0; background: none; cursor: pointer; }
 .mfb-add:hover, .mfb-add.on { background: var(--hover); color: var(--ink); }
 .mfb-add svg { width: 14px; height: 14px; }
 
-/* A switch waiting on you, at the foot of the chat (MateSwitchAsk). */
+/* A switch waiting on you, at the foot of the chat (MateLimits.tsx). */
 .mt-ask { display: flex; flex-direction: column; gap: 10px; max-width: 760px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border)); border-radius: var(--r-lg); background: color-mix(in srgb, var(--amber) 7%, var(--card)); }
 .mt-ask p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 19px; }
 .mt-ask b { color: var(--ink); font-weight: 500; }
-.mt-ask-acts { display: flex; gap: 8px; }
+.mt-ask-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.mfb-at { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); }
+.mfb-at > .ui-segc { align-self: flex-start; }
+.mfb-at-note { color: var(--text-muted); font-size: 12px; line-height: 16px; }
 .mfb-toggle { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--card); }
 .mfb-toggle-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .mfb-toggle-text b { color: var(--ink); font-size: 13px; font-weight: 500; line-height: 18px; }
@@ -2099,6 +2102,14 @@ html.glass :is(.nag-card, .nag-row) { background: var(--glass-float, var(--card)
 .nag-plan-item[data-off] { color: var(--text-muted); }
 .nag-who { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: var(--r-md); box-shadow: var(--nag-ring); background: var(--card); }
 .nag-who-name { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.nag-routine { position: relative; padding: 8px 12px; }
+/* The switch's own unseen field, which a form gives it: kept over it, not off the page's left. */
+.nag-routine > input { right: 12px; }
+.nag-routine > svg { flex: none; width: 32px; color: var(--ink-3); }
+.nag-routine-say { display: flex; flex: 1; flex-direction: column; min-width: 0; transition: opacity .15s ease; }
+.nag-routine-say b { color: var(--ink); font-size: 13px; font-weight: 500; line-height: 20px; }
+.nag-routine-say small { color: var(--text-muted); font-size: 12px; line-height: 16px; text-wrap: pretty; }
+.nag-routine[data-off] .nag-routine-say { opacity: .55; }
 .nag-more-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 28px; padding: 0 8px 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-muted); font: 500 13px var(--font); cursor: pointer; transition: background-color .15s ease, color .15s ease; }
 .nag-more-btn:hover { background: var(--hover); color: var(--ink); }
 .nag-more-btn svg { transition: transform .18s ease; }

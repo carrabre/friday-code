@@ -4,7 +4,7 @@ import { hasVault, isSealed, seal, unseal } from "../local/vault.js";
 import { ownSecret } from "../secrets.js";
 
 /**
- * What Slack and Linear need kept on this computer: their tokens, and what the person picked (which Linear team works in which
+ * What Slack, Linear, Telegram and Discord need kept on this computer: their tokens, and what the person picked (which Linear team works in which
  * folder). One file beside Friday's data, this person's alone (0600), as the coding tools' MCP connections are
  * (runner/connections.ts). Nothing of it goes to the page but whether each is connected and what to show.
  */
@@ -57,9 +57,24 @@ export interface SlackConfig {
   choosing?: Record<string, { text: string; title: string; by: { id: string; name: string; me: boolean }; channel: string; thread: string; asked?: string; mate?: { id: string; name: string }; /** Asked in Friday's side pane: its status line and title follow the work. */ pane?: boolean; /** A race: the tools racing. */ race?: { tool: string; model?: string }[]; tool?: string; model?: string; mode?: "plan" | "edits" | "full"; /** The projects offered, for the menu's answer (it carries a number, Slack's limit on a choice's value being short). */ choices?: string[] }>;
 }
 
+/** A chat with the crew in Telegram or Discord (chat.ts): the bot, and who may talk through it. */
+export interface ChatConfig {
+  /** The bot's token, sealed (token-vault.ts); opened only where a call is made. */
+  token: string;
+  bot: { id: string; name: string; username?: string };
+  /** Who is linked, each by a one-time code from their own direct chat. Nobody else is answered. */
+  people: { id: string; name: string; username?: string; chat: string; at: number }[];
+  /** Groups and channels linked on their own: there too, only linked people are obeyed. */
+  groups: { id: string; name: string; at: number }[];
+  /** The crew mate a message goes to when it names nobody; absent, the first one hired. */
+  mate?: string;
+}
+
 export interface ChannelsFile {
   linear?: LinearConfig;
   slack?: SlackConfig;
+  telegram?: ChatConfig;
+  discord?: ChatConfig;
   /** This computer's id and secret on Friday's Slack relay (src/slack-relay.ts), made the first time Add to Slack is pressed. */
   slackRelay?: { id: string; secret: string };
   /** This computer's id and secret on Friday's Linear wake-up relay (src/linear-relay.ts), made when Linear is first connected. */
@@ -75,6 +90,8 @@ export interface ChannelsFile {
 const SECRETS: { [K in keyof ChannelsFile]-?: readonly string[] } = {
   linear: ["clientSecret", "access", "refresh"],
   slack: ["bot", "app"],
+  telegram: ["token"],
+  discord: ["token"],
   slackRelay: ["secret"],
   linearRelay: ["secret"],
 };

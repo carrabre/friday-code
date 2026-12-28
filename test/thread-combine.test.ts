@@ -147,6 +147,37 @@ test("three threads, one a real conflict the agent settles: checks run, nothing 
   assert.equal(g(dir, "rev-parse", "HEAD"), before);
 });
 
+// Arun, 2026-12-24: threads closed with their work thrown away while Friday was bringing them together.
+test("a thread thrown away stops the Bring together it is part of, at any moment, and nothing of it lands", async () => {
+  for (const wait of ["settling", 0, 40, 120, 250] as const) {
+    const { dir, thread } = await project();
+    const [one, two, three] = [thread("one"), thread("two"), thread("three")];
+    await writeFile(path.join(one, "cart.js"), "one\n");
+    await writeFile(path.join(two, wait === "settling" ? "cart.js" : "two.js"), "two\n");
+    const views: CombineView[] = [];
+    const landed: unknown[] = [];
+    const c = new ThreadCombine({ show: async (_s, v) => void views.push(structuredClone(v)), ask: async () => {}, landed: async (_s, x) => void landed.push(x) });
+    const before = g(dir, "rev-parse", "HEAD");
+    assert.ok((await c.start("s1", { target: dir, title: "T", auto: true, threads: [{ sid: "a", title: "One", cwd: one }, { sid: "b", title: "Two", cwd: two }, { sid: "c", title: "Three", cwd: three }] })).ok);
+    if (wait === "settling") {
+      await until(views, (v) => v.state === "settling");
+      assert.equal(await c.without("s1", "z"), null, "not one of its threads");
+      assert.equal(await c.without("s1", "c"), null, "one that changed nothing has nothing in it");
+    } else await new Promise((r) => setTimeout(r, wait));
+    const got = await c.without("s1", "b");
+    await new Promise((r) => setTimeout(r, 900));
+    if (got === "stopped") {
+      assert.equal(views.at(-1)!.state, "stopped", `at ${wait}`);
+      assert.equal(await c.live("s1"), null);
+      assert.equal(g(dir, "rev-parse", "HEAD"), before);
+      assert.equal(landed.length, 0);
+      assert.equal(g(dir, "worktree", "list").split("\n").filter((l) => l.includes(`${path.sep}worktrees${path.sep}combine-`)).length, 0, `its folder is gone, at ${wait}`);
+      assert.equal(await c.without("s1", "b"), null, "stopped already");
+    } else assert.notEqual(wait, "settling");
+    if (wait === "settling") assert.equal(got, "stopped");
+  }
+});
+
 test("checks that fail stop it and ask: nothing is committed, Run checks again and Stop", async () => {
   const { dir, thread } = await project("process.exit(1)");
   const a = thread("a");

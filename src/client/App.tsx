@@ -40,6 +40,7 @@ const pages = {
   board: () => import("./Board.js"),
   release: () => import("./ReleasePage.js"),
   deepdive: () => import("./DeepDive.js"),
+  factory: () => import("./factory/FactoryPage.js"),
   design: () => import("./design/DesignPage.js"),
   mcp: () => import("./McpServers.js"),
   skills: () => import("./Skills.js"),
@@ -72,6 +73,7 @@ const EngDesk = lazy(() => import("./eng/EngDesk.js"));
 const AuditLog = lazy(() => import("./AuditLog.js").then((m) => ({ default: m.AuditLog })));
 const ReleasePage = lazy(() => pages.release());
 const DeepDivePage = lazy(() => pages.deepdive().then((m) => ({ default: m.DeepDivePage })));
+const FactoryPage = lazy(() => pages.factory().then((m) => ({ default: m.FactoryPage })));
 const DesignPage = lazy(() => pages.design().then((m) => ({ default: m.DesignPage })));
 const McpServersPage = lazy(() => pages.mcp().then((m) => ({ default: m.McpServersPage })));
 const SkillsPage = lazy(() => pages.skills().then((m) => ({ default: m.SkillsPage })));
@@ -127,6 +129,7 @@ import {
   saveProjects,
   saveForgetting,
   saveRecents,
+  takeRecents,
   type Identity,
   type Layout,
   type Project,
@@ -170,6 +173,8 @@ type Route =
   | { kind: "release"; root?: string }
   /** Deep Dive: the repos explained, and questions about their code (DeepDive.tsx). */
   | { kind: "deepdive" }
+  /** The Factory: work through a line the person built (factory/FactoryPage.tsx), on their own computer. */
+  | { kind: "factory" }
   /** Design (design/DesignPage.tsx): the shelf, or the design named; "new" makes one and takes its place in the address. */
   | { kind: "design"; id?: string }
   /** MCP servers set up once for every coding tool on this computer (McpServers.tsx, runner/connections.ts). */
@@ -223,6 +228,7 @@ function parseRoute(search: string): Route {
   if (p.get("view") === "land") return { kind: "board" };
   if (p.get("view") === "release") return { kind: "release", ...(p.get("root") ? { root: p.get("root")! } : {}) };
   if (p.get("view") === "deepdive") return { kind: "deepdive" };
+  if (p.get("view") === "factory") return isLocal() ? { kind: "factory" } : { kind: "home" };
   if (p.get("view") === "design") return !isLocal() ? { kind: "home" } : { kind: "design", ...(p.get("design") ? { id: p.get("design")! } : {}) };
   if (p.get("view") === "captain") return { kind: "board", sessions: true };
   if (p.get("view") === "tickets") return { kind: "board", tickets: true };
@@ -271,6 +277,8 @@ function routeUrl(r: Route): string {
   if (r.kind === "release") return `/?view=release${r.root ? `&root=${encodeURIComponent(r.root)}` : ""}`;
   // The repo open in it is the page's own to keep in the address (DeepDive.tsx), so a reload lands on it.
   if (r.kind === "deepdive") return "/?view=deepdive";
+  // Its project and tab are the page's own to keep in the address, likewise.
+  if (r.kind === "factory") return "/?view=factory";
   if (r.kind === "design") return `/?view=design${r.id ? `&design=${encodeURIComponent(r.id)}` : ""}`;
   if (r.kind === "mcp") return "/?view=mcp";
   if (r.kind === "skills") return "/?view=skills";
@@ -296,7 +304,7 @@ function modelsRoute(section: string | null | undefined): Route {
 
 /** The window's title on a page (a session names its own, SessionView.tsx). */
 const pageTitle = (r: Route): string =>
-  r.kind === "connections" ? "Connections · Friday" : r.kind === "agents" ? "Saved agents · Friday" : r.kind === "automations" ? "Automations · Friday" : r.kind === "settings" ? "Settings · Friday" : r.kind === "models" ? "Models · Friday" : r.kind === "new-teammate" ? "New agent · Friday" : r.kind === "review" ? "Code Review · Friday" : r.kind === "needs" ? "Needs you · Friday" : r.kind === "board" ? (isLocal() ? (r.tickets ? "Tickets · Friday" : "Sessions board · Friday") : "Agent Board · Friday") : r.kind === "deepdive" ? "Deep Dive · Friday" : r.kind === "design" ? "Design · Friday" : r.kind === "mcp" ? "Plugins · Friday" : r.kind === "skills" ? "Skills · Friday" : r.kind === "library" ? "Library · Friday" : r.kind === "people" ? "People · Friday" : (r.kind as string) === "crew" ? "Crew · Friday" : "Friday";
+  r.kind === "connections" ? "Connections · Friday" : r.kind === "agents" ? "Saved agents · Friday" : r.kind === "automations" ? "Automations · Friday" : r.kind === "settings" ? "Settings · Friday" : r.kind === "models" ? "Models · Friday" : r.kind === "new-teammate" ? "New agent · Friday" : r.kind === "review" ? "Code Review · Friday" : r.kind === "needs" ? "Needs you · Friday" : r.kind === "board" ? (isLocal() ? (r.tickets ? "Tickets · Friday" : "Sessions board · Friday") : "Agent Board · Friday") : r.kind === "deepdive" ? "Deep Dive · Friday" : r.kind === "factory" ? "Factory · Friday" : r.kind === "design" ? "Design · Friday" : r.kind === "mcp" ? "Plugins · Friday" : r.kind === "skills" ? "Skills · Friday" : r.kind === "library" ? "Library · Friday" : r.kind === "people" ? "People · Friday" : (r.kind as string) === "crew" ? "Crew · Friday" : "Friday";
 
 /** A desktop-width window (wider than the narrow layout, where the sidebar is a sheet), kept current as the window is resized. */
 const WIDE = "(min-width: 1001px)";
@@ -337,7 +345,7 @@ export function App() {
   // window's older one over it at the next change (2026-10-27 audit: renames and snoozes were lost between two windows).
   useEffect(() => {
     // The projects too (a thread dragged into a folded one opens it, a project made or renamed): read again, not written over.
-    const heard = (e: StorageEvent) => (e.key === "mpa.sessions" ? setRecents(loadRecents()) : e.key === "mpa.projects" && setProjects(loadProjects()));
+    const heard = (e: StorageEvent) => (e.key === "mpa.sessions" ? setRecents((prev) => takeRecents(prev, loadRecents())) : e.key === "mpa.projects" && setProjects(loadProjects()));
     addEventListener("storage", heard);
     // A change to one chat's row from a part of this window that doesn't hold the list (park.ts: Park, Resume, the back line).
     const patch = (e: Event) => {
@@ -353,7 +361,7 @@ export function App() {
     return () => (removeEventListener("storage", heard), removeEventListener("friday:update-recent", patch));
   }, []);
   // Sessions you are in on the server that this browser has never opened: another machine's, or one a schedule started.
-  type Mine = { sessions: { sid: string; title: string; role: Role; invite: string; at: number; later?: boolean; repos?: RepoUse[]; parent?: string; shared?: boolean; planned?: string[]; machine?: string }[] };
+  type Mine = { sessions: { sid: string; title: string; role: Role; invite: string; at: number; later?: boolean; crew?: boolean; repos?: RepoUse[]; parent?: string; shared?: boolean; planned?: string[]; machine?: string }[]; /** Older ones there are: where to ask on from. */ more?: string };
   /** The last read of your sessions failed: read again when the window comes back (the effect after this). */
   const mineStale = useRef(false);
   const mineRetry = useRef(0);
@@ -367,60 +375,96 @@ export function App() {
       () => saveForgetting(loadForgetting().filter((x) => x !== sid)),
       () => {},
     );
+  /** The threads older than the first page, read once, behind it: whose, where to go on from, and whether it is under way or done. */
+  const older = useRef<{ who: string; from?: string; state?: "reading" | "done" }>({ who: "" });
+  const [allRead, setAllRead] = useState(false);
+  const mineAgain = () => {
+    mineStale.current = true;
+    clearTimeout(mineRetry.current);
+    mineRetry.current = window.setTimeout(() => void reloadMine(), 5000);
+  };
   const reloadMine = useCallback(
     (first = false) =>
       // The page asked already, while the app loaded; if that came back empty-handed (it asked before knowing who you were), ask again.
       ((first && early<Mine>("mine")) || Promise.resolve(null))
         .then((r) => r ?? api<Mine>(identity, "/api/sessions/mine"))
-        .then((r) =>
-          setRecents((prev) => {
-            // Taken off the list here and not yet gone from the server's: not brought back by it (removeRecent, deleteSession).
-            const known = new Set([...prev.map((x) => x.sid), ...loadForgetting(), ...deleting.current]);
-            const add = r.sessions.filter((s) => !known.has(s.sid) && !s.later).map((s) => ({ sid: s.sid, title: s.title, invite: s.invite, role: s.role, openedAt: s.at, ...(s.repos?.length ? { repos: s.repos } : {}), ...(s.parent ? { parent: s.parent } : {}), ...(s.shared ? { shared: true } : {}), ...(s.planned?.length ? { planned: s.planned } : {}), ...(s.machine ? { machine: s.machine } : {}) }));
-            // A session renamed somewhere else (a teammate, another computer) takes its new title here too, over a sidebar name.
-            const title = new Map(r.sessions.map((s) => [s.sid, s.title]));
-            let renamed = false;
-            // One listed before its agents had a folder takes it now, so it moves from Recent into its project (session-repos.ts).
-            const reposBy = new Map(r.sessions.flatMap((s) => (s.repos?.length ? [[s.sid, s.repos] as const] : [])));
-            // A linked thread is filed under its parent (spec 31 phase 3), however it was first remembered here.
-            const parentBy = new Map(r.sessions.flatMap((s) => (s.parent ? [[s.sid, s.parent] as const] : [])));
-            // Its queued linked threads as the server counts them now (they start, and leave the list).
-            const plannedBy = new Map(r.sessions.map((s) => [s.sid, (s.planned ?? []).join("\n")] as const));
-            // The other computer it runs on (spec 32), for the sidebar's machine heading: "" back on this one.
-            const machineBy = new Map(r.sessions.map((s) => [s.sid, s.machine ?? ""] as const));
-            const kept = prev.map((x) => {
-              const t = title.get(x.sid);
-              // Its folders as the server has them now, not only when it had none: a branch renamed by another thread on it kept the
-              // old name in every other row (the app pass, shell-6).
-              const branches = (rs?: readonly RepoUse[]) => (rs ?? []).map((u) => `${u.name}@${u.branch ?? ""}`).sort().join("|");
-              const repos = ((r) => (r && branches(r) !== branches(x.repos) ? r : undefined))(reposBy.get(x.sid));
-              const parent = !x.parent ? parentBy.get(x.sid) : undefined;
-              const planned = plannedBy.get(x.sid);
-              const plannedNow = planned !== undefined && planned !== (x.planned ?? []).join("\n");
-              const machine = machineBy.get(x.sid);
-              const machineNow = machine !== undefined && machine !== (x.machine ?? "");
-              if ((!t || t === x.title) && !repos && !parent && !plannedNow && !machineNow) return x;
-              renamed = true;
-              return { ...x, ...(t && t !== x.title ? { title: t, alias: undefined } : {}), ...(repos ? { repos } : {}), ...(parent ? { parent } : {}), ...(plannedNow ? { planned: planned ? planned.split("\n") : undefined } : {}), ...(machineNow ? { machine: machine || undefined } : {}) };
-            });
-            if (!add.length && !renamed) return prev;
-            const next = add.length ? [...kept, ...add].sort((a, b) => b.openedAt - a.openedAt) : kept;
-            saveRecents(next);
-            return next;
-          }),
-        )
-        .then(
-          () => void (mineStale.current = false),
-          // Not read (the server restarting, the network gone a moment): the list isn't left as it was for the rest of the day.
-          // It is asked again shortly, and as the window comes back to the front or online (the effect below).
-          () => {
-            mineStale.current = true;
-            clearTimeout(mineRetry.current);
-            mineRetry.current = window.setTimeout(() => void reloadMine(), 5000);
-          },
-        ),
+        .then((r) => {
+          takeMine(r);
+          mineStale.current = false;
+          void readOlder(r.more);
+        })
+        // Not read (the server restarting, the network gone a moment): the list isn't left as it was for the rest of the day.
+        // It is asked again shortly, and as the window comes back to the front or online (the effect below).
+        .catch(mineAgain),
     [identity.id], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  /**
+   * A page at a time, a moment apart: every thread is on the list, however many there are. Not as the app opens: the server reads
+   * each one's log for it, which is kept clear of the first screen and the first thing asked.
+   */
+  const readOlder = async (more: string | undefined) => {
+    if (older.current.who !== identity.id) older.current = { who: identity.id };
+    const mark = older.current;
+    if (mark.state) return;
+    mark.from ??= more;
+    if (!mark.from) return void ((mark.state = "done"), setAllRead(true));
+    mark.state = "reading";
+    try {
+      await new Promise((r) => setTimeout(r, 4_000));
+      while (mark.from) {
+        const r: Mine = await api<Mine>(identity, `/api/sessions/mine?before=${encodeURIComponent(mark.from)}`);
+        if (older.current !== mark) return;
+        takeMine(r, true);
+        mark.from = r.more;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      mark.state = "done";
+      setAllRead(true);
+      // One that moved up while they were read is on the first page now.
+      void reloadMine();
+    } catch {
+      // From where it stopped, with the next read of the list.
+      mark.state = undefined;
+      mineAgain();
+    }
+  };
+  /** A page of the server's list, taken into this one. */
+  const takeMine = (r: Mine, late = false) =>
+    setRecents((prev) => {
+      // Taken off the list here and not yet gone from the server's: not brought back by it (removeRecent, deleteSession).
+      const known = new Set([...prev.map((x) => x.sid), ...loadForgetting(), ...deleting.current, ...(late ? dropped.current : [])]);
+      const add = r.sessions.filter((s) => !known.has(s.sid) && !s.later && !s.crew).map((s) => ({ sid: s.sid, title: s.title, invite: s.invite, role: s.role, openedAt: s.at, ...(s.repos?.length ? { repos: s.repos } : {}), ...(s.parent ? { parent: s.parent } : {}), ...(s.shared ? { shared: true } : {}), ...(s.planned?.length ? { planned: s.planned } : {}), ...(s.machine ? { machine: s.machine } : {}) }));
+      // A session renamed somewhere else (a teammate, another computer) takes its new title here too, over a sidebar name.
+      const title = new Map(r.sessions.map((s) => [s.sid, s.title]));
+      let renamed = false;
+      // One listed before its agents had a folder takes it now, so it moves from Recent into its project (session-repos.ts).
+      const reposBy = new Map(r.sessions.flatMap((s) => (s.repos?.length ? [[s.sid, s.repos] as const] : [])));
+      // A linked thread is filed under its parent (spec 31 phase 3), however it was first remembered here.
+      const parentBy = new Map(r.sessions.flatMap((s) => (s.parent ? [[s.sid, s.parent] as const] : [])));
+      // Its queued linked threads as the server counts them now (they start, and leave the list).
+      const plannedBy = new Map(r.sessions.map((s) => [s.sid, (s.planned ?? []).join("\n")] as const));
+      // The other computer it runs on (spec 32), for the sidebar's machine heading: "" back on this one.
+      const machineBy = new Map(r.sessions.map((s) => [s.sid, s.machine ?? ""] as const));
+      const kept = prev.map((x) => {
+        const t = title.get(x.sid);
+        // Its folders as the server has them now, not only when it had none: a branch renamed by another thread on it kept the
+        // old name in every other row (the app pass, shell-6).
+        const branches = (rs?: readonly RepoUse[]) => (rs ?? []).map((u) => `${u.name}@${u.branch ?? ""}`).sort().join("|");
+        const repos = ((r) => (r && branches(r) !== branches(x.repos) ? r : undefined))(reposBy.get(x.sid));
+        const parent = !x.parent ? parentBy.get(x.sid) : undefined;
+        const planned = plannedBy.get(x.sid);
+        const plannedNow = planned !== undefined && planned !== (x.planned ?? []).join("\n");
+        const machine = machineBy.get(x.sid);
+        const machineNow = machine !== undefined && machine !== (x.machine ?? "");
+        if ((!t || t === x.title) && !repos && !parent && !plannedNow && !machineNow) return x;
+        renamed = true;
+        return { ...x, ...(t && t !== x.title ? { title: t, alias: undefined } : {}), ...(repos ? { repos } : {}), ...(parent ? { parent } : {}), ...(plannedNow ? { planned: planned ? planned.split("\n") : undefined } : {}), ...(machineNow ? { machine: machine || undefined } : {}) };
+      });
+      if (!add.length && !renamed) return prev;
+      const next = add.length ? [...kept, ...add].sort((a, b) => b.openedAt - a.openedAt) : kept;
+      saveRecents(next);
+      return next;
+    });
   useEffect(() => {
     if (!authed || !identity.id) return;
     void reloadMine(true);
@@ -465,7 +509,7 @@ export function App() {
   const [connections, setConnections] = useState<McpPublic[]>([]);
   // Where you are the thing that is missing, across every session you know of.
   // On Solo the sessions list says what each one is doing (which tool, and what it is at), not the last thing you typed.
-  const attention = useAttention(identity, recents, planLimits(planNow(workspace)).fridayAgent === "none");
+  const attention = useAttention(identity, recents, planLimits(planNow(workspace)).fridayAgent === "none", route.kind === "session" ? route.sid : "", allRead);
   // The menu bar's mark from this window while it is open (hidden counts too): the hidden Beside page that worked it out was a
   // second copy of the whole app in memory, 130 MB at rest (2026-12-13 rest bench). That page is made only while this one is gone.
   const trayWorking = [...attention.working.keys()].filter((sid) => !attention.needSids.has(sid)).length;
@@ -1364,7 +1408,7 @@ export function App() {
     return () => ((gone = true), stop?.());
   }, [identity.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // What a coding session's thread tabs read (threads.tsx): how each session stands, the list, and adding to it.
-  const threadsData = useMemo(() => ({ attention, recents, remember, dropped: (sid: string) => dropped.current.has(sid), ring: (sid: string, active: boolean) => <ThreadRing attention={attention} sid={sid} active={active} /> }), [attention, recents, remember]);
+  const threadsData = useMemo(() => ({ attention, recents, remember, dropped: (sid: string) => dropped.current.has(sid), ring: (sid: string, active: boolean) => <ThreadRing attention={attention} sid={sid} active={active} linked={recents.some((r) => r.parent === sid && attention.working.has(r.sid))} /> }), [attention, recents, remember]);
   // A fork is filed straight under the chat it came from (the list is newest first, so one tick older); forkSession opens it.
   useEffect(() => {
     const on = (e: Event) => {
@@ -1388,7 +1432,7 @@ export function App() {
       // On one agent of it when named (a crew mate's thread, from Beside you's card).
       if (d.agent) focusAgent(d.sid, d.agent);
       // Or one the card carries the way into itself (a teammates' room not opened here yet).
-      const r = loadRecents().find((x) => x.sid === d.sid) ?? (d.invite ? { sid: d.sid, invite: d.invite } : null);
+      const r = loadRecents().find((x) => x.sid === d.sid) ?? moveRef.current.recents.find((x) => x.sid === d.sid) ?? (d.invite ? { sid: d.sid, invite: d.invite } : null);
       if (!r) return;
       navigate({ kind: "session", sid: r.sid, invite: r.invite });
     };
@@ -1722,7 +1766,7 @@ export function App() {
       />
     );
   const fullBleed =
-    crewWorkflows || route.kind === "agents" || route.kind === "automations" || route.kind === "connections" || route.kind === "people" || route.kind === "library" || route.kind === "board" || route.kind === "deepdive" || route.kind === "design" || route.kind === "mcp" || route.kind === "skills" || route.kind === "review" || route.kind === "needs" || route.kind === "models" || route.kind === "new-teammate" || route.kind === "settings";
+    crewWorkflows || route.kind === "agents" || route.kind === "automations" || route.kind === "connections" || route.kind === "people" || route.kind === "library" || route.kind === "board" || route.kind === "deepdive" || route.kind === "factory" || route.kind === "design" || route.kind === "mcp" || route.kind === "skills" || route.kind === "review" || route.kind === "needs" || route.kind === "models" || route.kind === "new-teammate" || route.kind === "settings";
   useLayoutEffect(() => {
     if (!fullBleed) return;
     // When the band comes, not only if it is there as this opens: after a reload it came later, and the page stood 12px lower.
@@ -1809,6 +1853,7 @@ export function App() {
           onOpenBoard={() => navigate({ kind: "board" })}
           onOpenSessionsBoard={() => navigate({ kind: "board", sessions: true })}
           onOpenDeepDive={() => navigate({ kind: "deepdive" })}
+          onOpenFactory={isLocal() ? () => navigate({ kind: "factory" }) : undefined}
           onOpenDesign={isLocal() ? () => navigate({ kind: "design" }) : undefined}
           onOpenMcp={isLocal() ? () => navigate({ kind: "mcp" }) : undefined}
           onOpenSkills={isLocal() ? () => navigate({ kind: "skills" }) : undefined}
@@ -1935,6 +1980,8 @@ export function App() {
           )
         ) : route.kind === "deepdive" ? (
           <DeepDivePage identity={identity} />
+        ) : route.kind === "factory" ? (
+          <FactoryPage identity={identity} recents={recents} onOpen={(sid) => dispatchEvent(new CustomEvent("friday:open-session", { detail: { sid } }))} />
         ) : route.kind === "design" ? (
           // How each thread stands, for the list it is sent from (UseInThread.tsx), as a session's own tabs read it.
           <ThreadsCtx.Provider value={threadsData}>

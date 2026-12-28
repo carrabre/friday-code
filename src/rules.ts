@@ -1,4 +1,4 @@
-import type { DiffFile } from "./types.js";
+import { MAIN_LANE, type DiffFile, type SessionEvent } from "./types.js";
 
 /**
  * Rules that stick (Arun, 2026-11-03, of the shortlist: "Rules that stick"; docs/plans/dev-essentials.md §2).
@@ -109,6 +109,23 @@ export function breaches(r: RuleCheck, files: readonly Pick<DiffFile, "path" | "
     if (out.length >= 40) break;
   }
   return out;
+}
+
+/**
+ * The files changed on `lane` since the person last said something, or since the run they said it into began. A change set is everything
+ * since the thread's start, so what an old merge brought in would otherwise be told of again at the end of every turn, whatever it was about.
+ */
+export function changedSinceAsked(events: readonly SessionEvent[], lane: string): DiffFile[] {
+  const mine = events.filter((e) => (e.lane ?? MAIN_LANE) === lane);
+  const files = (e?: SessionEvent) => (e?.body.type === "agent.diff" ? e.body.files : []);
+  const now = files(mine.findLast((e) => e.body.type === "agent.diff"));
+  // Friday's own word that a check failed is part of the same ask: what it names is still looked for.
+  const asked = mine.findLast((e) => e.body.type === "instruction" && e.actor.kind === "human" && !e.body.check)?.seq;
+  if (asked === undefined) return now;
+  const run = mine.findLast((e) => e.seq < asked && (e.body.type === "run.started" || e.body.type === "run.ended"));
+  const from = run?.body.type === "run.started" ? run.seq : asked;
+  const before = new Map(files(mine.findLast((e) => e.seq < from && e.body.type === "agent.diff")).map((f) => [f.path, f]));
+  return now.filter((f) => ((was) => !was || was.status !== f.status || was.patch !== f.patch)(before.get(f.path)));
 }
 
 /** A rule as a person reads it: "No line a change adds may match `console\.log\(`", and where. */

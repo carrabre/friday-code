@@ -48,6 +48,14 @@ export function ownHome(env) {
   return () => rmSync(home, { recursive: true, force: true, maxRetries: 3 });
 }
 
+/** The part of `files` that `shard` ("2/3") names, dealt out in turn; all of them without one. A shard that isn't one throws. */
+export function shardOf(files, shard) {
+  if (!shard) return files;
+  const [, i, n] = /^(\d+)\/(\d+)$/.exec(shard) ?? [];
+  if (!(Number(i) >= 1 && Number(i) <= Number(n))) throw new Error(`FRIDAY_TEST_SHARD is a part of a whole, like 2/3, not "${shard}".`);
+  return files.filter((_, k) => k % Number(n) === Number(i) - 1);
+}
+
 /**
  * Runs `args` under node in a process group of its own and resolves with its exit code. When it ends, runs past `minutes` or is
  * stopped (Ctrl+C), every process in the group goes with it: no runner, fake CLI, server or browser a test started outlives the

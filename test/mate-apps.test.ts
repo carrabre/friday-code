@@ -148,9 +148,21 @@ test("request_app for an app not connected here: a card with Connect for one in 
   assert.ok(slack.output.startsWith(A.APP_MISSING), slack.output);
   assert.match(slack.output, /Slack isn't connected/);
   const mail = await S.requestApp(mate, { app: "my email", why: "To read the inbox" });
-  assert.match(mail.output, /Gmail isn't connected/, "loose words find their directory entry");
+  assert.match(mail.output, /Email isn't connected/, "loose words find their directory entry");
   const odd = await S.requestApp(mate, { app: "Zzqx Tracker", why: "To look" });
   assert.equal(odd.isError, true);
   assert.match(odd.output, /Plugins page/);
   assert.doesNotMatch(odd.output, /MCP servers page/);
+});
+
+test("an app the mate has whose sign-in ran out: request_app says so, for a card with Sign in", async () => {
+  const S = await import("../src/mate-apps-server.js");
+  const C = await import("../src/runner/connections.js");
+  const c = await C.addConnection({ name: "ledger", transport: "http", url: "https://ledger.example/mcp", needs: [] }, async () => ({ ok: true, at: 1, tools: 1, names: ["rows"] }));
+  const mate = { id: "m1", name: "Ivy", apps: { [c.id]: { level: "read", at: 1 } } } as unknown as Parameters<typeof S.requestApp>[0];
+  const out = await S.requestApp(mate, { app: "ledger", why: "To read the rows" }, async () => ({ ...c, status: { ok: false, at: 2, kind: "signin", error: "Sign in again." } }));
+  assert.ok(!out.isError);
+  assert.ok(out.output.startsWith(A.APP_SIGNED_OUT), out.output);
+  const fine = await S.requestApp(mate, { app: "ledger", why: "To read the rows" }, async () => c);
+  assert.ok(!fine.output.startsWith(A.APP_SIGNED_OUT), fine.output);
 });

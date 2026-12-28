@@ -18,6 +18,7 @@ import type { GoAhead } from "./guardrails.js";
 import { grantedInChat, suggestedRule } from "./mate-rules.js";
 import { parseSections, plainNote, sectionOf, SECTIONS, type ChangeBy, type MemoryChange, type SectionName } from "./mate-memory.js";
 import { COOLDOWN_MS, EXPIRE_MS, FACTS_ASK_DEFAULT, factsAskOf, SUGGESTION_ACT, SUGGESTION_HEAD, type FactsAsk, type SuggestionKind, type SuggestionState } from "./mate-suggestion-words.js";
+import { CREW_CHANGE, factNamed, type CrewFacts } from "./crew-facts.js";
 import type { EventBody } from "./types.js";
 import type { Teammate } from "./teammates.js";
 
@@ -240,6 +241,10 @@ export interface SuggestDeps {
   memoryFile: string;
   /** What the person wrote lately where this mate hears it (its chat, its room), newest last: a go-ahead they gave in chat. */
   personSaid?: (sid: string, lane: string) => Promise<string[]>;
+  /** What every mate knows (crew-facts.ts), where propose_memory `everyone` saves. */
+  facts?: CrewFacts;
+  /** Other people are in this session: the crew's facts are neither read nor changed from there. */
+  othersIn?: (sid: string) => Promise<boolean>;
   now?: () => number;
   id?: () => string;
 }
@@ -249,6 +254,9 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim
 const arg = (a: Record<string, unknown>, k: string) => (typeof a[k] === "string" ? (a[k] as string).trim() : "");
 
 export type SuggestResult = { output: string; isError?: boolean };
+
+/** An offer's whole instruction, on its card: Go ahead starts exactly this, so the person can read it first. */
+const taskOf = (kind: SuggestionKind, payload: Record<string, unknown>) => (kind === "offer" && typeof payload.task === "string" ? { task: payload.task } : {});
 
 export function crewSuggestions(d: SuggestDeps) {
   const now = () => d.now?.() ?? Date.now();
@@ -266,14 +274,14 @@ export function crewSuggestions(d: SuggestDeps) {
     const kept = await d.update(t.id, (cur) => ({ ...cur, suggestions: addSuggestion(expireOld(cur.suggestions ?? [], at), s) }));
     if (!kept) return { output: `${t.name} isn't in the crew any more.`, isError: true };
     // Kept without the card when the caller draws it itself, after its own message (mate-initiative.ts), or holds it for the brief.
-    if (!opts?.quiet) await d.say(sid, lane, { type: "mate.suggestion", id, mate: t.id, name: t.name, kind, title, line: s.line, ...(typeof payload.act === "string" ? { act: payload.act } : {}) });
+    if (!opts?.quiet) await d.say(sid, lane, { type: "mate.suggestion", id, mate: t.id, name: t.name, kind, title, line: s.line, ...(typeof payload.act === "string" ? { act: payload.act } : {}), ...taskOf(kind, payload) });
     return { id, output: `Put to the person as a card: "${s.line}". It happens only if they say ${SUGGESTION_ACT[kind]}; don't act as though it did, and don't suggest it again.` };
   };
 
   /** The card of a suggestion already kept (offer with `quiet`), drawn now. */
   const show = async (sid: string, lane: string, t: Teammate, id: string): Promise<void> => {
     const s = ((await d.get(t.id)) ?? t).suggestions?.find((x) => x.id === id);
-    if (s) await d.say(sid, lane, { type: "mate.suggestion", id, mate: t.id, name: t.name, kind: s.kind, title: s.title, line: s.line, ...(typeof s.payload.act === "string" ? { act: s.payload.act } : {}) });
+    if (s) await d.say(sid, lane, { type: "mate.suggestion", id, mate: t.id, name: t.name, kind: s.kind, title: s.title, line: s.line, ...(typeof s.payload.act === "string" ? { act: s.payload.act } : {}), ...taskOf(s.kind, s.payload) });
   };
 
   /** A line saved to the mate's memory, as the mate or the person's Add would, and kept as a change. */
@@ -300,6 +308,16 @@ export function crewSuggestions(d: SuggestDeps) {
     if (/(?:sk|pk|ghp|xox[bp])[-_][A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY/.test(text)) return { output: "That looks like a key or a secret: never keep one in memory. Name where it lives instead.", isError: true };
     const kind: "fact" | "lesson" = arg(a, "kind") === "lesson" ? "lesson" : "fact";
     const risk = factRisk(text);
+    // For every mate (crew-facts.ts): asked about first by the same rule, and said under the reply with Undo the same way.
+    if (a.everyone === true && kind === "fact" && d.facts) {
+      if (await d.othersIn?.(sid)) return { output: "Other people are in this session, so nothing is saved for the whole crew from here. Your person can ask you for it in your own chat.", isError: true };
+      const replaces = arg(a, "replaces");
+      if (factNeedsAsk(factsAskOf(t), risk)) return offer(sid, lane, t, "fact", text, { text, everyone: true, ...(replaces ? { replaces } : {}) }, suggestionKey("fact", "everyone", text), "Save for every mate?");
+      const r = await d.facts.add(text, t.name, replaces);
+      if (!r.ok) return { output: r.error };
+      await d.say(sid, lane, { type: "mate.learned", mate: t.id, name: t.name, change: `${CREW_CHANGE}${r.fact.id}`, lines: [r.fact.text], crew: true });
+      return { output: "Saved for the whole crew: every mate reads it from its next turn. The person sees it under your reply and can undo it." };
+    }
     const section = kind === "lesson" ? "How we work" : sectionArg(a, text, risk);
     const key = suggestionKey(kind, text);
     // Already in its memory: nothing to save.
@@ -359,15 +377,26 @@ export function crewSuggestions(d: SuggestDeps) {
     return offer(sid, lane, t, "rule", words, { rule }, suggestionKey("rule", what, where, answer));
   };
 
-  const listMine = async (t: Teammate): Promise<SuggestResult> => ({ output: listMemory(await readFile(memPath(t), "utf8").catch(() => "")) });
+  const factsHere = async (sid: string) => ((await d.othersIn?.(sid)) ? [] : ((await d.facts?.list()) ?? []));
 
-  const forget = async (t: Teammate, a: Record<string, unknown>): Promise<SuggestResult> => {
+  const listMine = async (sid: string, t: Teammate): Promise<SuggestResult> => {
+    const shared = await factsHere(sid);
+    return { output: [listMemory(await readFile(memPath(t), "utf8").catch(() => "")), ...(shared.length ? [`What everyone in the crew knows:\n${shared.map((f) => `- ${f.text}`).join("\n")}`] : [])].join("\n\n") };
+  };
+
+  const forget = async (sid: string, t: Teammate, a: Record<string, unknown>): Promise<SuggestResult> => {
     const what = arg(a, "what");
     if (!what) return { output: "Say what to forget: a few words from the line (list_memory shows them).", isError: true };
     const out = await d.lock(t.id, async () => {
       const file = memPath(t);
       const md = await readFile(file, "utf8").catch(() => "");
       const r = forgetMemoryLine(md, what);
+      const shared = r ? null : factNamed(await factsHere(sid), what);
+      if (shared === "many") return { output: `More than one of the crew's facts says "${what}". Say a few more words to pick one.`, isError: true } as SuggestResult;
+      if (shared) {
+        await d.facts!.remove(shared.id);
+        return { output: `Forgot, for the whole crew: "${clip(shared.text, 120)}".` } as SuggestResult;
+      }
       if (!r) return { output: `Nothing in your memory says "${what}". list_memory shows what is there.`, isError: true } as SuggestResult;
       if ("many" in r) return { output: `More than one line says that: ${r.many.map((x) => `"${clip(x, 80)}"`).join("; ")}. Say a few more words to pick one.`, isError: true } as SuggestResult;
       await d.record(t, "mate").catch(() => undefined);
@@ -390,9 +419,9 @@ export function crewSuggestions(d: SuggestDeps) {
       case "propose_rule":
         return proposeRule(sid, lane, t, a);
       case "list_memory":
-        return listMine(t);
+        return listMine(sid, t);
       case "forget":
-        return forget(t, a);
+        return forget(sid, t, a);
     }
     return { output: "Not one of the suggestion tools.", isError: true };
   };
@@ -415,6 +444,10 @@ export function crewSuggestions(d: SuggestDeps) {
     if (s.kind === "fact" || s.kind === "lesson") {
       const text = String(p.text ?? "");
       if (!text) return { ok: false, error: "That suggestion has nothing in it." };
+      if (p.everyone === true && d.facts) {
+        const r = await d.facts.add(text, t.name, String(p.replaces ?? ""));
+        return r.ok ? { ok: true } : r;
+      }
       const section = (SECTIONS as readonly string[]).includes(String(p.section)) ? (p.section as SectionName) : "Facts";
       await saveFact(t, text, section, "you");
       return { ok: true };
@@ -488,5 +521,5 @@ export type CrewSuggestions = ReturnType<typeof crewSuggestions>;
 
 /** The mate's note on how to use these (read into its instructions with every turn): short, and the rule that matters. */
 export const SUGGEST_NOTE =
-  "When you notice something worth keeping or automating, put it to the person as a card instead of doing it or only saying it: propose_routine (work you'd do on a schedule or on an event), propose_memory (a fact, a preference or a lesson about how they work: small preferences save at once, anything about a person, money, access or a deadline asks them first), propose_rule (something they keep approving, so you can stop asking). Never suggest the same thing twice. list_memory shows what you remember and forget removes one line, when they ask you to forget something.";
+  "When you notice something worth keeping or automating, put it to the person as a card instead of doing it or only saying it: propose_routine (work you'd do on a schedule or on an event), propose_memory (a fact, a preference or a lesson about how they work: small preferences save at once, anything about a person, money, access or a deadline asks them first), propose_rule (something they keep approving, so you can stop asking). Never suggest the same thing twice. list_memory shows what you remember and forget removes one line, when they ask you to forget something. What any mate would need goes to all of them (propose_memory with everyone): the person's name and time zone, and where a number comes from and what counts in it. When you give a number, say in a few words where it is from; if the crew knows a source for it, use that one and no other; when the person corrects the source or what counts, save that for everyone at once, in place of what it said before (replaces).";
 

@@ -178,7 +178,7 @@ export function PlanApproval({ ctx, events, lane }: { ctx: Ctx; events: SessionE
     return next;
   });
   const approveEdited = async () => {
-    const r = await send({ type: "plan.approve", steps: (edit ?? []).map((x) => x.trim()).filter(Boolean), ...lane_ });
+    const r = await send({ type: "plan.approve", ...(lastPlan ? { plan: lastPlan.seq } : {}), steps: (edit ?? []).map((x) => x.trim()).filter(Boolean), ...lane_ });
     if (r.ok) setEdit(null);
     else ctx.notify(r.error ?? "Couldn't approve that. Try again, or ask the driver to.");
   };
@@ -297,7 +297,7 @@ export function PlanApproval({ ctx, events, lane }: { ctx: Ctx; events: SessionE
               className="btn primary small"
               disabled={!!why || unticked.size >= steps.length}
               title={why || (unticked.size ? "Only the ticked steps are approved" : undefined)}
-              onClick={() => void send(unticked.size ? { type: "plan.approve", steps: steps.filter((_, i) => !unticked.has(i)), ...lane_ } : { type: "plan.approve", ...lane_ })}
+              onClick={() => void send(unticked.size ? { type: "plan.approve", plan: lastPlan!.seq, steps: steps.filter((_, i) => !unticked.has(i)), ...lane_ } : { type: "plan.approve", plan: lastPlan!.seq, ...lane_ })}
             >
               <Icon name="check" size={13} /> {unticked.size ? `Approve ${steps.length - unticked.size} of ${steps.length} steps` : "Approve plan"}
             </button>
@@ -692,7 +692,7 @@ export function ChatQuestion({ ctx, q }: { ctx: Ctx; q: OpenQuestion }) {
       options={parsed.options}
       {...(q.recommended ? { recommended: q.recommended } : {})}
       // To the agent that asked, as the docked card sends it.
-      onAnswer={(text) => ctx.send({ type: "instruct", text, lane: q.lane }).then((r) => r.ok)}
+      onAnswer={(text) => ctx.send({ type: "instruct", text, lane: q.lane, answers: q.seq }).then((r) => r.ok)}
     />
   );
 }
@@ -720,6 +720,9 @@ export function FeedQuestion({ ctx, q }: { ctx: Ctx; q: OpenQuestion }) {
         {mate ? <Face seed={mate.look ?? mate.name} size={20} /> : <span className="feed-ask-mark">{look.mark}</span>}
         <b>{mate?.name ?? agentNameFor(ctx.state, q.lane)}</b>
         <span>is asking you</span>
+        <button type="button" className="btn small ghost feed-ask-off" title="It's no longer needed. Nothing is sent to the agent" onClick={() => void ctx.send({ type: "ask.dismiss", lane: q.lane, seq: q.seq })}>
+          Dismiss
+        </button>
       </div>
       <ChatQuestion ctx={ctx} q={q} />
     </div>
@@ -738,7 +741,8 @@ export function AskCard({ ctx, lane, seq, asks, live }: { ctx: Ctx; lane: string
   // Mid-turn, the words go as the answer to its question: a driver's as their message with the answer's id, anyone else's as an
   // answer that doesn't take the wheel (approval.answer), as PermissionCard answers.
   const send: Ctx["send"] = !live
-    ? ctx.send
+    ? // Tied to this question: once it isn't open, the answer goes nowhere rather than to whatever the agent does now.
+      (cmd) => ctx.send(cmd.type === "instruct" ? { ...cmd, answers: seq } : cmd)
     : (cmd) =>
         cmd.type === "instruct" && typeof cmd.text === "string"
           ? ctx.send(live.viaInstruct ? { ...cmd, approval: { id: live.id, approve: true } } : { type: "approval.answer", lane, id: live.id, approve: true, answer: cmd.text })

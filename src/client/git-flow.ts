@@ -136,7 +136,11 @@ const url = (w: Where, op: string, extra = "") => `/api/sessions/${encodeURIComp
 /** One of the repo route's reads, its JSON answer, or null with the folder's reason kept in `said`. */
 export async function readRepo<T>(w: Where, op: string, extra = "", said?: (e: string) => void): Promise<T | null> {
   const r = await fetch(url(w, op, extra), { credentials: "same-origin" }).catch(() => null);
-  if (!r?.ok) return null;
+  if (!r) return (said?.("Friday isn't answering."), null);
+  if (!r.ok) {
+    const why = ((await r.json().catch(() => null)) as { error?: string } | null)?.error;
+    return (why && said?.(why), null);
+  }
   const j = (await r.json().catch(() => null)) as { output?: string } | null;
   if (!j?.output) return null;
   try {

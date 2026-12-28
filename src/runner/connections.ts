@@ -45,6 +45,8 @@ export interface Connection {
   addedAt: number;
   /** The directory entry it was added from (McpServers.tsx), for its logo and to show it as connected there. */
   catalog?: string;
+  /** Whose it is, for an app that can be connected more than once: the address of a mailbox or calendar (mailbox/service.ts). */
+  account?: string;
   /** Signed in to with OAuth (startSignin): its client, where to refresh, and its tokens. */
   oauth?: OAuth;
 }
@@ -743,12 +745,33 @@ function freeName(want: string, taken: string[]): string {
   return out;
 }
 
+/**
+ * Friday's own Email and Calendar (mailbox/service.ts): connections to this Friday, each opened by an account kept elsewhere. Told when
+ * one is removed, so its password goes with it, and asked whether its account still opens when one is tested.
+ */
+interface OwnAccounts {
+  removed(id: string): Promise<void>;
+  problem(id: string): Promise<Pick<ConnStatus, "error" | "kind"> | null>;
+}
+let ownAccounts: OwnAccounts | null = null;
+export const setOwnAccounts = (o: OwnAccounts | null): void => void (ownAccounts = o);
+
+/** Its address after Friday's port changed, or what a use of it just found (a password refused). */
+export async function patchConnection(id: string, p: { url?: string; status?: ConnStatus; headers?: Record<string, string> }): Promise<void> {
+  await updateStore((s) => {
+    const c = s.servers.find((x) => x.id === id);
+    if (!c) return NO_WRITE;
+    return void Object.assign(c, p);
+  });
+}
+
 /** Added and tested: on when it answered, kept off with its reason when not. */
-export async function addConnection(d: Draft, test = testConnection): Promise<Connection> {
+export async function addConnection(d: Draft, test = testConnection, own?: { id: string; account: string }): Promise<Connection> {
   if (d.needs.length) throw new Error(`Fill in ${d.needs.map((n) => n.key).join(", ")} first.`);
   const s = await readStore();
   const c: Connection = {
-    id: randomBytes(6).toString("hex"),
+    id: own?.id ?? randomBytes(6).toString("hex"),
+    ...(own ? { account: own.account } : {}),
     name: freeName(d.name, s.servers.map((x) => x.name)),
     enabled: false,
     transport: d.transport,
@@ -773,7 +796,8 @@ export async function retestConnection(id: string, test = testConnection): Promi
   const s = await readStore();
   const c = s.servers.find((x) => x.id === id);
   if (!c) throw new Error("There's no such server.");
-  const status = await test({ ...c, headers: await authHeaders(c) });
+  const problem = c.account ? await ownAccounts?.problem(id) : null;
+  const status: ConnStatus = problem ? { ok: false, at: Date.now(), ...problem } : await test({ ...c, headers: await authHeaders(c) });
   return updateStore((now) => {
     const x = now.servers.find((y) => y.id === id);
     if (!x) throw new Error("There's no such server.");
@@ -797,6 +821,7 @@ export function updateConnection(id: string, p: { enabled?: boolean; name?: stri
 
 export async function removeConnection(id: string): Promise<void> {
   await updateStore((s) => void (s.servers = s.servers.filter((x) => x.id !== id)));
+  await ownAccounts?.removed(id);
 }
 
 export async function setClaudeCodeShared(on: boolean): Promise<void> {
@@ -841,6 +866,9 @@ export async function mountedServers(forTool: string): Promise<Mounted[]> {
   const out: Mounted[] = [];
   for (const c of s.servers.filter((x) => x.enabled && !RESERVED.has(x.name))) {
     const headers = await authHeaders(c).catch(() => c.headers);
+    if (ranOut(c.oauth)) await markSignedOut(c);
+    // Signed out for certain: its tools would only fail, one call at a time. A mate is told, and asks for it (mate-apps.ts).
+    if (c.status?.kind === "signin" && !c.status.ok) continue;
     out.push({ id: c.id, ...(c.status?.names ? { listed: { names: c.status.names, ...(c.status.hints ? { hints: c.status.hints } : {}) } } : {}), name: c.name, transport: c.transport, ...(c.command ? { command: c.command, args: c.args ?? [] } : {}), ...(c.env ? { env: c.env } : {}), ...(c.url ? { url: c.url } : {}), ...(headers && Object.keys(headers).length ? { headers } : {}) });
   }
   if (s.claudeCode && forTool !== "claude") {
@@ -1144,6 +1172,9 @@ export async function startSignin(o: { url: string; name: string; catalog?: stri
   return { authorizeUrl: authorize.toString() };
 }
 
+/** The provider said this sign-in is over, not that it couldn't be reached: only the person can sign in again. */
+class SignInOver extends Error {}
+
 /** A token request: the client's proof as its method says. */
 async function tokenRequest(p: Pick<OAuth, "clientId" | "clientSecret" | "authMethod" | "tokenEndpoint" | "resource">, body: Record<string, string>): Promise<Record<string, any>> {
   const form = new URLSearchParams({ ...body, ...(p.resource ? { resource: p.resource } : {}) });
@@ -1161,7 +1192,9 @@ async function tokenRequest(p: Pick<OAuth, "clientId" | "clientSecret" | "authMe
   } catch {
     j = Object.fromEntries(new URLSearchParams(text));
   }
-  if (!r.ok || !j.access_token) throw new Error(j.error_description ?? j.error ?? `The sign-in wasn't accepted (${r.status}).`);
+  const why = j.error_description ?? j.error ?? `The sign-in wasn't accepted (${r.status}).`;
+  if (j.error === "invalid_grant" || r.status === 401) throw new SignInOver(String(why));
+  if (!r.ok || !j.access_token) throw new Error(why);
   return j;
 }
 
@@ -1201,27 +1234,105 @@ export async function finishSignin(state: string, code: string, test = testConne
   });
 }
 
+/** A sign-in that ran out and gave nothing to renew it with. */
+const ranOut = (o: OAuth | undefined, now = Date.now()) => !!o && !o.refreshToken && !!o.expiresAt && o.expiresAt <= now;
+
+/** Kept as signed out, so the Plugins page and the crew say so rather than a tool that quietly isn't there (Arun, 2026-12-26). */
+async function markSignedOut(c: Connection): Promise<void> {
+  const status: ConnStatus = { ...(c.status ?? {}), ok: false, at: Date.now(), kind: "signin", error: "Its sign-in ran out. Sign in again." };
+  await updateStore((s) => {
+    const x = s.servers.find((y) => y.id === c.id);
+    // Signed in again meanwhile: that stands.
+    if (!x || x.oauth?.accessToken !== c.oauth?.accessToken) return NO_WRITE;
+    x.status = status;
+  }).catch(() => undefined);
+  c.status = status;
+}
+
+/** A sign-in that just renewed itself isn't over, whatever its last test said. */
+const signedInAgain = (s: ConnStatus): ConnStatus => {
+  if (s.ok || s.kind !== "signin") return s;
+  const { kind: _kind, error: _error, ...rest } = s;
+  return { ...rest, ok: true };
+};
+
+/** One refresh at a time per server: a provider that hands out a new refresh token each time refuses the second of two at once. */
+const refreshing = new Map<string, Promise<void>>();
+
 /**
  * A server's headers with its sign-in's token, refreshed first when it runs out within two minutes (and kept). A refresh that's
- * refused leaves the old token, so the server's test says it needs signing in again.
+ * refused for good marks it signed out; one that couldn't be made leaves the old token, and its test will say.
  */
 export async function authHeaders(c: Connection): Promise<Record<string, string> | undefined> {
   if (!c.oauth) return c.headers;
-  let o = c.oauth;
-  if (o.refreshToken && o.expiresAt && o.expiresAt - Date.now() < 2 * 60_000) {
-    try {
-      const t = await tokenRequest(o, { grant_type: "refresh_token", refresh_token: o.refreshToken });
-      o = { ...o, accessToken: String(t.access_token), ...(t.refresh_token ? { refreshToken: String(t.refresh_token) } : {}), ...(t.expires_in ? { expiresAt: Date.now() + Number(t.expires_in) * 1000 } : {}) };
-      const got = o;
-      await updateStore((s) => {
-        const x = s.servers.find((y) => y.id === c.id);
-        if (!x) return NO_WRITE;
-        x.oauth = got;
-      });
-      c.oauth = o;
-    } catch {
-      /* the old one goes on; its test will say */
-    }
+  const due = (o: OAuth) => !!o.refreshToken && !!o.expiresAt && o.expiresAt - Date.now() < 2 * 60_000;
+  if (due(c.oauth)) {
+    const now = refreshing.get(c.id) ?? renew(c).finally(() => refreshing.delete(c.id));
+    refreshing.set(c.id, now);
+    await now;
+    // Renewed, or found signed out, by someone else holding another copy of it: what they learned is what stands.
+    const kept = (await readStore()).servers.find((x) => x.id === c.id);
+    if (kept?.oauth) c.oauth = kept.oauth;
+    if (kept?.status) c.status = kept.status;
   }
-  return { ...(c.headers ?? {}), Authorization: `Bearer ${o.accessToken}` };
+  return { ...(c.headers ?? {}), Authorization: `Bearer ${c.oauth!.accessToken}` };
+}
+
+async function renew(c: Connection): Promise<void> {
+  const o = c.oauth!;
+  try {
+    const t = await tokenRequest(o, { grant_type: "refresh_token", refresh_token: o.refreshToken! });
+    const got: OAuth = { ...o, accessToken: String(t.access_token), ...(t.refresh_token ? { refreshToken: String(t.refresh_token) } : {}), ...(t.expires_in ? { expiresAt: Date.now() + Number(t.expires_in) * 1000 } : {}) };
+    await updateStore((s) => {
+      const x = s.servers.find((y) => y.id === c.id);
+      if (!x) return NO_WRITE;
+      x.oauth = got;
+      if (x.status) x.status = signedInAgain(x.status);
+    });
+    c.oauth = got;
+    if (c.status) c.status = signedInAgain(c.status);
+  } catch (e) {
+    if (!(e instanceof SignInOver)) return; // Not reached: the old one goes on.
+    // Friday's other process may have renewed it a moment ago, which is why this one was refused.
+    await new Promise((r) => setTimeout(r, 400));
+    const kept = (await readStore()).servers.find((x) => x.id === c.id)?.oauth;
+    if (kept && kept.accessToken !== o.accessToken) c.oauth = kept;
+    else await markSignedOut(c);
+  }
+}
+
+/**
+ * The connected apps a crew takes along when it moves to another computer of the person's, and brings back (crew-home.ts). Whole
+ * records with their sign-ins, so only ever handed to a move, which goes through the SSH tunnel; a page is never given them. The
+ * person says yes first. A coding tool's own sign-in is not kept here, so it can't go.
+ */
+export async function carryOut(ids: readonly string[]): Promise<Connection[]> {
+  const want = new Set(ids);
+  return (await readStore()).servers.filter((c) => want.has(c.id)).map((c) => structuredClone(c));
+}
+
+/**
+ * Taken in: one this computer doesn't have is added (its id kept, which is what a mate's apps name). One it has takes the carried
+ * sign-in when that was renewed later, since a provider that hands out a new refresh token each time refuses the old one; `over`
+ * takes the carried record whole. Returns the ids added.
+ */
+export function carryIn(list: readonly Connection[], o: { over?: boolean } = {}): Promise<string[]> {
+  return updateStore((s) => {
+    const added: string[] = [];
+    for (const c of list) {
+      if (!c || typeof c.id !== "string" || typeof c.name !== "string" || !["stdio", "http", "sse"].includes(c.transport)) continue;
+      const here = s.servers.find((x) => x.id === c.id);
+      if (!here) {
+        s.servers.push({ ...c, name: freeName(c.name, s.servers.map((x) => x.name)) });
+        added.push(c.id);
+      } else if (o.over) Object.assign(here, c, { name: here.name });
+      else if (c.oauth && (c.oauth.expiresAt ?? 0) > (here.oauth?.expiresAt ?? 0)) here.oauth = c.oauth;
+    }
+    return added;
+  });
+}
+
+/** What a move added here, taken off again once the crew has left. */
+export async function carryDrop(ids: readonly string[]): Promise<void> {
+  if (ids.length) await updateStore((s) => void (s.servers = s.servers.filter((x) => !ids.includes(x.id))));
 }

@@ -110,7 +110,8 @@ export class Tickets {
 /**
  * What still answers without the key, each because it checks a credential of its own or holds nothing of the person's:
  * the app's own files (the same for everyone; a page's manifest and icons are asked for without cookies), whether this is
- * Friday and how a host is (start.ts, hosts.ts), an agent outside Friday (its token, outside-mcp.ts), a webhook (its key), an
+ * Friday and how a host is (start.ts, hosts.ts), an agent outside Friday (its token, outside-mcp.ts), a webhook (its key), a
+ * connected mailbox's own tools (its bearer, mailbox/routes.ts), an
  * MCP sign-in coming back from the person's browser (its one-time state; it arrives from another site, so without the cookie),
  * and what a frame with no origin of its own reads, which a browser sends no cookie for: a made page's pictures (their pass,
  * work-frame.ts) and a backdrop's files.
@@ -121,7 +122,7 @@ export function keylessRoute(method: string, pathname: string, query: URLSearchP
     if (method === "GET" && pathname === "/callback" && query.has("state")) return true;
     return read && /\.[a-z0-9]{1,12}$/i.test(pathname) && !/\.html?$/i.test(pathname);
   }
-  if (method === "POST") return pathname === "/api/outside/call" || pathname.startsWith("/api/hooks/");
+  if (method === "POST") return pathname === "/api/outside/call" || pathname.startsWith("/api/hooks/") || /^\/api\/mailbox\/mcp\/[0-9a-f]{12}$/.test(pathname);
   if (method !== "GET") return false;
   return pathname === "/api/info" || pathname === "/api/host/status" || pathname === "/api/mcp/signed-in" || /^\/api\/sessions\/[\w-]+\/work\/framed$/.test(pathname) || pathname.startsWith("/api/local/backdrops/f/");
 }

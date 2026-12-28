@@ -123,7 +123,7 @@ export function baseActions(p: {
   newSession: () => void;
   goto: (
     where:
-      | "connections" | "agents" | "automations" | "people" | "board" | "review" | "needs" | "mcp" | "skills" | "models" | "usage" | "settings" | "release" | "deepdive" | "design" | "new-design" | "sessions-board" | "tickets",
+      | "connections" | "agents" | "automations" | "people" | "board" | "review" | "needs" | "mcp" | "skills" | "models" | "usage" | "settings" | "release" | "deepdive" | "factory" | "design" | "new-design" | "sessions-board" | "tickets",
   ) => void;
   /** Home: the new-thread page, with the sidebar's Sessions. */
   home?: () => void;
@@ -170,6 +170,7 @@ export function baseActions(p: {
           { id: "design", label: "Design", icon: "design" as const, group: "Go to", run: () => p.goto("design") },
           { id: "new-design", label: "New design", icon: "design" as const, group: "Create", run: () => p.goto("new-design") },
           { id: "deepdive", label: "Deep Dive", hint: "Your repo's wiki and questions", icon: "puzzle" as const, group: "Go to", run: () => p.goto("deepdive") },
+          { id: "factory", label: "Factory", hint: "Work, line, limits and learning", icon: "factory" as const, group: "Go to", run: () => p.goto("factory") },
           // Point at it (point-key.ts) for whoever hasn't learnt its key yet (Arun, 2026-12-02).
           { id: "point", label: "Point at it", hint: shortcut("⌥⇧"), icon: "navPoint" as const, group: "Session", run: () => void dispatchEvent(new Event("friday:point-at-it")) },
         ]

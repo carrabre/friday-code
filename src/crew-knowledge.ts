@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { addFile, addFolder, addNote, cleanSources, dueForRefresh, knowledgeNote, MAX_SOURCES, readLink, removeSource, type KnowledgeSource, type Refresh } from "./mate-knowledge.js";
+import { CREW_CHANGE, type CrewFacts } from "./crew-facts.js";
 import { changeDiff, changesOf, ensureBaseline, parseSections, peopleIn, recordChange, restoreTo, SECTIONS_RULE, undoChange, type ChangeBy, type MemoryChange } from "./mate-memory.js";
 import type { MateNote } from "./engine/hub.js";
 import type { EventBody } from "./types.js";
@@ -30,6 +31,8 @@ export interface KnowledgeDeps {
   /** How a page is fetched (mate-knowledge.ts readLink). */
   fetcher: typeof fetch;
   memoryFile: string;
+  /** What every mate knows (crew-facts.ts). */
+  facts?: CrewFacts;
 }
 
 const LEARNED_SHOWN = 3;
@@ -118,7 +121,7 @@ export function crewKnowledge(d: KnowledgeDeps) {
     const sections = parseSections(text, true).map((s) => ({ name: s.name, count: s.notes.length, ...(s.name === "People" ? { people: peopleIn(s.notes) } : {}) }));
     const changes = await changesOf(t.folder);
     const week = changes.filter((c) => c.by === "mate" && c.addedCount > 0 && now - c.at < 7 * 86_400_000).slice(0, 12);
-    return { sources: sources(t), max: MAX_SOURCES, sections, changes: changes.length, learned: week };
+    return { sources: sources(t), max: MAX_SOURCES, sections, changes: changes.length, learned: week, crew: (await d.facts?.list()) ?? [] };
   };
 
   const add = async (t: Teammate, b: Record<string, unknown>): Promise<KnowledgeSource> => {
@@ -153,7 +156,8 @@ export function crewKnowledge(d: KnowledgeDeps) {
 
   /** A change undone, from its line in the chat (with where that line is) or the Knowledge page; the line says Undone after. */
   const undo = async (t: Teammate, change: string, at?: { sid: string; seq: number }) => {
-    const r = await d.lock(t.id, () => undoChange(t.folder, change, d.memoryFile));
+    const crew = change.startsWith(CREW_CHANGE);
+    const r = crew ? ((await d.facts?.undo(change.slice(CREW_CHANGE.length))) ?? "That isn't among what the crew knows any more.") : await d.lock(t.id, () => undoChange(t.folder, change, d.memoryFile));
     if (typeof r === "string") throw new Error(r);
     const lane = at ? await d.laneOf(at.sid, at.seq).catch(() => null) : null;
     if (at && lane) await d.say(at.sid, lane, { type: "mate.learned", mate: t.id, name: t.name, change, lines: [], undone: true, of: at.seq }).catch(() => undefined);
@@ -174,6 +178,8 @@ export function crewKnowledge(d: KnowledgeDeps) {
           return ok({ added: s, ...(await view((await d.get(t.id)) ?? t)) });
         }
       }
+      const shared = /^knowledge\/crew-([\w]{1,30})$/.exec(sub);
+      if (shared && method === "DELETE") return (await d.facts?.remove(shared[1]!), ok(await view(t)));
       const one = /^knowledge\/([\w-]{1,40})(\/refresh)?$/.exec(sub);
       if (one && method === "DELETE" && !one[2]) return (await remove(t, one[1]!), ok(await view((await d.get(t.id)) ?? t)));
       if (one && method === "POST" && one[2]) return (await refresh(t, one[1]!), ok(await view((await d.get(t.id)) ?? t)));

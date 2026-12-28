@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { TaskCard } from "./crew-room-work.js";
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, CircleCheckIcon, CircleDashedIcon, CircleDotIcon, UsersIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, ChevronDownIcon, CircleCheckIcon, CircleDashedIcon, CircleDotIcon, ListTodoIcon, UsersIcon } from "lucide-react";
 import { agentLook } from "./handoff-ui.js";
 import { laneLabel } from "../left-off.js";
 import { meshOf, pendingFor, runOf, type SessionState } from "../session/projection.js";
@@ -9,7 +9,7 @@ import { taskStatus } from "./AgentTalk.js";
 import { Face, mateOn } from "./Teammates.js";
 import { LazyAnswer } from "./lazy-answer.js";
 import { boardTitle } from "./team-api.js";
-import { boardReportText, plainLine, withoutFridayNotes } from "./team-room.js";
+import { BOARD_NAME, boardReportText, plainLine, talkFrom, withoutFridayNotes } from "./team-room.js";
 import "./crew-talk.css";
 
 /**
@@ -33,6 +33,7 @@ const names = (n: string[]) => (n.length <= 1 ? n.join("") : n.length === 2 ? `$
 
 /** An agent's face by its lane: a crew mate's own, or the agent's mark. */
 function FaceOf({ state, lane, size }: { state: SessionState; lane: string; size: number }) {
+  if (!lane) return <span className="ctk-mark" style={{ width: size, height: size }}><ListTodoIcon size={Math.round(size * 0.62)} aria-hidden="true" /></span>;
   const m = mateOn(lane);
   if (m) return <Face seed={m.look ?? m.name} size={size} />;
   return <span className="ctk-mark" style={{ width: size, height: size }}>{agentLook(state, lane, Math.round(size * 0.62)).mark}</span>;
@@ -41,6 +42,7 @@ const nameOf = (state: SessionState, lane: string, fallback: string) => mateOn(l
 
 type Status = { word: string; how: string };
 type Facts = {
+  /** Its sender's lane; "" for the board itself (talkFrom). */
   from: string;
   fromName: string;
   to: string | null;
@@ -76,7 +78,8 @@ function factsOf(ev: SessionEvent, state: SessionState, delivered: Set<number>, 
   const queued = pendingFor(state, lane).includes(ev.seq);
   const who = m.team ? "the crew" : toName;
   const brief = m.carriedFrom ? `took over for ${who}` : m.kind === "task" ? `gave ${who} a task` : m.kind === "ask" ? `asked ${who}` : m.kind === "reply" ? `${m.ofTask ? "reported back to" : "replied to"} ${who}` : `to ${who}`;
-  const base: Facts = { from: m.fromLane, fromName: nameOf(state, m.fromLane, m.fromName), to: m.team ? null : lane, toName: who, verb, brief, text: boardTitle(withoutFridayNotes(text)), ts: ev.ts };
+  const sent = talkFrom(ev, events);
+  const base: Facts = { from: sent[0]?.lane ?? "", fromName: names(sent.map((s) => nameOf(state, s.lane, s.name))) || BOARD_NAME, to: m.team ? null : lane, toName: who, verb, brief, text: boardTitle(withoutFridayNotes(text)), ts: ev.ts };
   if (m.kind === "task") {
     const title = plainLine(m.title ?? boardTitle(withoutFridayNotes(b.text)).split("\n").find((l) => l.trim()) ?? "");
     return { ...base, task: { title, status: queued ? { word: `Queued for ${toName}`, how: "wait" } : taskStatus(state, m, lane) } };

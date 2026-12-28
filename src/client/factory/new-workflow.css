@@ -1,0 +1,19 @@
+/* A workflow of one's own (NewWorkflow.tsx): the box to say it in, and the ones to start from. */
+.fc-new { display: flex; flex-direction: column; gap: 10px; }
+.fc-new h3 { margin: 10px 0 0; color: var(--text-muted); font: 500 12px/16px var(--font); }
+.fc-new-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fc-new-tile { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; border: 0; border-radius: var(--r-lg); background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--ink); font: 400 13px/18px var(--font); text-align: left; cursor: pointer; transition: box-shadow 140ms ease, background-color 140ms ease; }
+.fc-new-tile:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--border-strong); background: var(--hover); }
+.fc-new-tile:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.fc-new-tile:disabled { opacity: .5; cursor: default; }
+.fc-new-tile > span:first-child { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--acc-soft); color: var(--acc-text); }
+.fc-new-tile > span:last-child { min-width: 0; }
+.fc-new-tile :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-new-tile b { font-weight: 500; }
+.fc-new-tile small { color: var(--text-muted); font-size: 12px; line-height: 16px; }
+.fc-new-tile[data-empty] { background: none; box-shadow: none; outline: 1px dashed var(--border-strong); outline-offset: -1px; }
+.fc-new-tile[data-empty] > span:first-child { background: none; box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); }
+.fc-new-tile[data-empty]:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+:is(.fc-new, .fc-new-change) p { margin: 0; color: var(--red); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.fc-new-change > button { align-self: flex-end; }
+@media (max-width: 560px) { .fc-new-tiles { grid-template-columns: minmax(0, 1fr); } }

@@ -775,6 +775,15 @@ export class SessionStore {
     return (await this.load(sid, false)).state;
   }
 
+  /** A session looked at for its state alone (an older page of the thread list): its events, unless something wanted them, not held. */
+  letGo(sid: string): void {
+    const c = this.cache.get(sid);
+    if (!c?.events || c.eventsUsed) return;
+    this.cachedBytes -= c.bytes;
+    c.events = null;
+    c.bytes = 0;
+  }
+
   async control(sid: string, lane = MAIN_LANE): Promise<{ driver: string; epoch: string }> {
     const h = await this.redis.hgetall(this.keys(sid).control);
     return { driver: h[`driver:${lane}`] ?? "", epoch: h[`epoch:${lane}`] ?? "0" };
@@ -818,7 +827,24 @@ export class SessionStore {
     const at = new Map<string, number>();
     for (let i = 0; i + 1 < raw.length; i += 2) at.set(raw[i]!, Number(raw[i + 1]));
     for (const k of kept) if (!hidden.has(k.sid)) at.set(k.sid, Math.max(at.get(k.sid) ?? 0, k.at));
-    return [...at.entries()].map(([sid, a]) => ({ sid, at: a })).sort((x, y) => y.at - x.at).slice(0, limit);
+    // Two at the same moment (every one from before the index is at 1) in one order always, so a page ends and the next begins between them.
+    return [...at.entries()].map(([sid, a]) => ({ sid, at: a })).sort((x, y) => y.at - x.at || (x.sid < y.sid ? 1 : -1)).slice(0, limit);
+  }
+
+  /**
+   * A page of that list: the newest `size`, or those after `before`, the `more` of the page before it. Null when `before` is not one
+   * this gave. Cut from the whole index (an id and a time each) by where a thread stands, not by a count, so one added, moved up or
+   * taken off between two pages neither repeats a thread nor skips another.
+   */
+  async minePage(userId: string, before: string | null = null, size = 100): Promise<{ rows: { sid: string; at: number }[]; more?: string } | null> {
+    const m = before === null ? null : /^(\d+(?:\.\d+)?)~([\w-]{1,200})$/.exec(before);
+    if (before !== null && !m) return null;
+    const all = await this.mine(userId, 100_000);
+    const at = Number(m?.[1]);
+    const rest = m ? all.filter((r) => r.at < at || (r.at === at && r.sid < m[2]!)) : all;
+    const rows = rest.slice(0, size);
+    const last = rows.at(-1);
+    return { rows, ...(last && rest.length > size ? { more: `${last.at}~${last.sid}` } : {}) };
   }
 
   /** Set while a workspace is being deleted: no session is started in it, by anyone or anything, until it is gone. */

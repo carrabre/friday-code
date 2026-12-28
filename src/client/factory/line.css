@@ -1,0 +1,100 @@
+/* The Factory's Steps tab (spec 36): what it does, its steps, the picked step. Every class starts with fc-line. */
+.fc-line-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+/* Right under Save: why it didn't take. */
+.fc-line-refused { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; padding: 8px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
+.fc-line-refused p { min-width: 0; margin: 0; color: var(--red); overflow-wrap: anywhere; }
+.fc-line { flex: 1; display: flex; min-height: 0; }
+.fc-line svg { flex: none; display: block; }
+
+/* The list of what it does is drawn as cards on the map (map.css). */
+.fc-line-side ul { margin: 0; padding: 0; list-style: none; }
+.fc-line-head { margin: 0; color: var(--text-muted); font: 500 12px/16px var(--font); }
+.fc-line-on { flex: none; height: 24px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: none; color: var(--acc-text); font: 500 12px/16px var(--font); cursor: pointer; }
+.fc-line-on:hover { text-decoration: underline; }
+.fc-line :is(.fc-line-on, .fc-line-more, .fc-line-dots, .fc-line-who button, .fc-line-chip, .fc-line-more-options > button):focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.fc-line-unsaved { display: inline-block; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; background: var(--acc); vertical-align: 2px; }
+.fc-line-more, .fc-line-dots { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-muted); cursor: pointer; }
+.fc-line-more:hover, .fc-line-dots:hover { background: var(--hover-strong); color: var(--ink); }
+
+.fc-line-canvas { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
+.fc-map-steps { position: absolute; }
+.fc-line-foot { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 100%; }
+.fc-line-foot p { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; box-sizing: border-box; margin: 0; padding: 4px 10px; border-radius: var(--r-md); background: var(--card); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .05); pointer-events: auto; }
+.fc-line-foot p > span:last-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-line-foot p[data-tone="need"] > span { white-space: normal; }
+.fc-line-foot p > button { flex: none; }
+.fc-line-foot p[data-tone="need"] { color: var(--amber); }
+.fc-line-foot p[data-tone="bad"] { color: var(--red); }
+.fc-line-none { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-muted); }
+.fc-line-none p { margin: 0; }
+
+.fc-line-panel { flex: none; box-sizing: border-box; width: 332px; overflow-y: auto; border-left: 1px solid var(--border); }
+.fc-line-panel > header { display: flex; align-items: center; gap: 4px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+.fc-line-panel > section { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.fc-line-panel > section:last-child { border-bottom: 0; }
+.fc-line-panel .fc-line-head { font-weight: 400; font-size: 13px; line-height: 20px; }
+.fc-line-tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); }
+.fc-line-tile[data-tone="need"] { background: color-mix(in srgb, var(--amber) 15%, transparent); box-shadow: none; color: var(--amber); }
+/* The name reads as a heading and is typed over in place: its box shows as the pointer or the keyboard is on it. */
+.fc-line-title { flex: 1; }
+.fc-line-title input { font-weight: 500; }
+.fc-line-title .ui-tfc__box:not(:hover, :focus-within) { background: none; box-shadow: none; }
+.fc-line-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; }
+.fc-line-field > span:first-child { flex: none; color: var(--text-muted); }
+.fc-line-field > :last-child { min-width: 0; }
+.fc-line-field .ui-selc button { font-weight: 500; }
+.fc-line-num { width: 92px; }
+.fc-line-num :is(input, .ui-nmic__affix) { font-weight: 500; }
+.fc-line-num input { text-align: right; }
+.fc-line-num .ui-nmic__affix { margin-left: -4px; color: inherit; }
+.fc-line-path { width: 168px; }
+.fc-line-typed { width: 190px; }
+.fc-line-proof { gap: 6px !important; }
+.fc-line-proof .ui-swc { min-height: 26px; justify-content: center; }
+.fc-line-panel .ui-swc__label { font-weight: 400; }
+/* What it finds, quieter than the switch over them. */
+.fc-line-proof[data-finds] > :not(:first-child) .ui-swc__label { color: var(--text-muted); }
+.fc-line-quiet { min-height: 28px; justify-content: center; }
+.fc-line-quiet .ui-swc__label { color: var(--text-muted); }
+.fc-line-say { margin: 0; color: var(--text-muted); }
+.fc-line-problem { padding: 9px 16px; border-bottom: 1px solid var(--border); background: var(--amber-soft); color: var(--amber); }
+.fc-line-problem p { margin: 0; }
+.fc-line-mono textarea { font-family: var(--mono); font-size: 12px; }
+
+.fc-line-who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fc-line-who > .ui-dmc { display: grid; }
+.fc-line-who button { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; padding: 12px 4px 10px; border: 0; border-radius: var(--r-lg); background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--ink); font: 500 12px/16px var(--font); cursor: pointer; transition: box-shadow 140ms, background 140ms; }
+.fc-line-who button:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--border-strong); }
+.fc-line-who button:is([aria-pressed="true"], [data-on]) { background: var(--acc-soft); box-shadow: 0 0 0 1.5px var(--acc); }
+.fc-line-who button:disabled { opacity: .45; cursor: default; }
+.fc-line-who button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-line-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fc-line-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--acc-soft); color: var(--acc-text); font: 500 12px/16px var(--font); cursor: pointer; }
+/* Its picture turns into the cross that takes it off. */
+.fc-line-swap { display: grid; }
+.fc-line-swap > i { grid-area: 1 / 1; }
+.fc-line-chip:not(:hover, :focus-visible) .fc-line-off { visibility: hidden; }
+.fc-line-chip:is(:hover, :focus-visible) .fc-line-pic { visibility: hidden; }
+.fc-line-chip[data-add] { border: 1px dashed var(--border-strong); background: none; color: var(--text-muted); }
+.fc-line-chip[data-add]:hover { border-color: var(--acc); color: var(--acc-text); }
+.fc-line-more-options > button { display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: 500 13px/20px var(--font); cursor: pointer; }
+.fc-line-more-options > button svg { color: var(--text-muted); transition: transform 160ms var(--ease-out); }
+.fc-line-more-options > button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.fc-line-more-options > div { display: flex; flex-direction: column; gap: 10px; }
+.fc-line-own { display: flex; flex-direction: column; gap: 14px; }
+@media (pointer: coarse) {
+  .fc-line-chip { height: 32px; }
+  .fc-line-on { flex: none; height: 24px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: none; color: var(--acc-text); font: 500 12px/16px var(--font); cursor: pointer; }
+  .fc-line-row > .ui-dmc { position: static; opacity: 1; }
+  .fc-line-row :is(.fc-line-count, .fc-line-unsaved) { visibility: visible !important; }
+}
+
+/* Narrow: the settings stand under the map. */
+@container fc (max-width: 1040px) { .fc-line-panel { width: 300px; } }
+@container fc (max-width: 720px) {
+  .fc-line-page:has(.fc-line-panel) { height: auto; }
+  .fc-line-refused { position: sticky; top: 0; z-index: 5; justify-content: flex-start; padding: 8px 14px; }
+  .fc-line:has(.fc-line-panel) { display: block; }
+  .fc-line:has(.fc-line-panel) .fc-line-canvas { height: min(560px, 62vh); }
+  .fc-line-panel { width: auto; overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
+}

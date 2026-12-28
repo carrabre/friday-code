@@ -79,8 +79,8 @@ const MAYBE =
  * into the log as it was (reported 2026-12-11). Whatever is told here is hidden by its exact value.
  */
 const OWN = new Set<string>();
-export function ownSecret(value: string | null | undefined): void {
-  if (value && value.length >= 16) OWN.add(value);
+export function ownSecret(value: string | null | undefined, /** The shortest hidden: an app password (mailbox/store.ts) can be shorter than a key. */ min = 16): void {
+  if (value && value.length >= min) OWN.add(value);
 }
 
 /** The text with every secret it holds hidden, and how many there were. */

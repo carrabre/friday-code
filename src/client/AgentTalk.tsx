@@ -8,9 +8,9 @@ import { MenuButton, type MenuItem } from "./ui.js";
 import type { TodoStep } from "@/components/aicss/TodoList";
 import { MAIN_LANE, type Member, type MeshNote, type SessionEvent } from "../types.js";
 import type { Send } from "./useSession.js";
-import { mateOn, matesIn, TeamTalk } from "./Teammates.js";
+import { listNames, mateOn, matesIn, TeamTalk } from "./Teammates.js";
 import { boardTitle } from "./team-api.js";
-import { boardReportText, plainLine } from "./team-room.js";
+import { BOARD_NAME, boardReportText, plainLine, talkFrom } from "./team-room.js";
 
 /**
  * The agents in a session talking to each other (agent-mesh.ts), as the people watching read it: who wrote to whom, what, and
@@ -153,7 +153,8 @@ export function AgentTalkCard({ ev, state, me, send, notify, delivered, stamp, t
           void send(m.board ? { type: "board.task", id: m.board, action: "reassign", to: toName } : { type: "instruct", lane: state.lead!, text: `Please hand "${boardTitle(said)}" from ${m.toName} to ${toName}.` }).then((r) => notify(r.ok ? (m.board ? `Given to ${toName}.` : `Asked ${m.fromName} to give it to ${toName}.`) : (r.error ?? "Couldn't change that."))),
       }
     : undefined;
-  if (state.options.team) return <TeamTalk fromLane={m.fromLane} toLane={lane} fromName={m.fromName} toName={m.toName} kind={m.kind} report={!!m.ofTask} review={!!(m.board && m.review)} carried={!!m.carriedFrom} {...(team ? { team } : {})} text={said} why={why} {...(ask?.reply ? { answer: { text: ask.reply.text, auto: !!ask.reply.auto } } : {})} status={status} stamp={stamp} fromMark={from.mark} toMark={to.mark} {...(assign ? { assign } : {})} />;
+  const sent = events ? talkFrom(ev, events) : [{ lane: m.fromLane, name: m.fromName }];
+  if (state.options.team) return <TeamTalk fromLane={sent[0]?.lane ?? ""} toLane={lane} fromName={listNames(sent.map((s) => mateOn(s.lane)?.name ?? s.name)) || BOARD_NAME} toName={m.toName} kind={m.kind} report={!!m.ofTask} review={!!(m.board && m.review)} carried={!!m.carriedFrom} {...(team ? { team } : {})} text={said} why={why} {...(ask?.reply ? { answer: { text: ask.reply.text, auto: !!ask.reply.auto } } : {})} status={status} stamp={stamp} fromMark={from.mark} toMark={to.mark} {...(assign ? { assign } : {})} />;
   // Who did what, in one sentence: "Kit asked Codex", "Rio gave Lex a task", "Codex reported back to Rio".
   const toWho = team && team.length > 1 ? (team.length > 2 ? `${team.length} agents` : team.join(" and ")) : m.toName;
   const name = (n: string) => <b className="tk-name">{n}</b>;

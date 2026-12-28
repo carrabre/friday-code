@@ -280,6 +280,11 @@ export function DecisionDock({
             <button type="button" className="dkc-link" onClick={() => onShow(current.seq)}>
               Show in chat
             </button>
+            {act && (current.kind === "question" || current.kind === "ask" || (current.kind === "approval" && !state.approvals[current.lane]?.live)) && (
+              <button type="button" className="dkc-link" title="It's no longer needed. Nothing is sent to the agent" onClick={() => void act({ type: "ask.dismiss", lane: current.lane, seq: current.seq })}>
+                Dismiss
+              </button>
+            )}
             <button type="button" className="dkc-link" aria-keyshortcuts="Escape" title="Fold it away until you want it (Esc)" onClick={later}>
               Later
             </button>

@@ -27,7 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { objectShape, readJson, updateJson } from "../safe-file.js";
-import { FIND_NODE, LINUX_USER_SYSTEMD, nodeError, PACKAGE, SSH_HOST, sshArgs, sshHostsFrom, sshConfigFile } from "./add-computer.js";
+import { FIND_NODE, INSTALL_NODE, LINUX_USER_SYSTEMD, nodeError, PACKAGE, SSH_HOST, sshArgs, sshHostsFrom, sshConfigFile } from "./add-computer.js";
 import { enterLink, KEY_FILE, KEY_HEADER } from "./local-key.js";
 
 export interface HostRecord {
@@ -90,6 +90,7 @@ export interface AddJob {
 }
 
 type Store = { hosts?: HostRecord[] };
+const NOT_A_HOST = "That isn't a host ssh can take: a name from your ~/.ssh/config, a host name, or user@host.";
 
 const ID = /^[0-9a-f]{12}$/;
 /** Ports a host is offered on, in turn from one picked by its id: clear of Friday's own 4321 and of common dev servers. */
@@ -246,6 +247,47 @@ export function hostResult(out: string, ssh: string): { ok: true; port: number; 
   if (/'sh' is not recognized|is not recognized as an internal or external command/i.test(out)) return { ok: false, error: `${ssh} looks like a Windows machine. Hosts run on macOS and Linux.` };
   const last = out.trim().split(/\r?\n/).filter((l) => !l.startsWith("FRIDAY_")).slice(-3).join(" ").slice(0, 300);
   return { ok: false, error: `Setting up ${ssh} didn't finish${last ? `: ${last}` : "."}` };
+}
+
+/** Room Friday and a crew need on a host, in KB: its program is most of a gigabyte once installed. */
+const ROOM_KB = 2 * 1024 * 1024;
+/** Looking for Node as the install does (FIND_NODE), without fetching one. */
+const LOOK_FOR_NODE = FIND_NODE.slice(0, FIND_NODE.indexOf(INSTALL_NODE));
+
+/** Looks a machine over before anything is put there: its system, free disk, git, Node (or a way to fetch it), and whether a Mac sleeps by itself. */
+export const probeScript = (): string => `say() { printf '%s\\n' "$*"; }
+say "FRIDAY_OS $(uname -srm)"
+say "FRIDAY_FREE $(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')"
+git --version >/dev/null 2>&1 && say "FRIDAY_GIT"
+${LOOK_FOR_NODE}say "FRIDAY_NODE_MAJOR \${MAJOR:-0}"
+if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then say "FRIDAY_CAN_FETCH"; fi
+[ "$(uname -s)" = "Darwin" ] && say "FRIDAY_SLEEPS $(pmset -g custom 2>/dev/null | awk '/AC Power/{ac=1} ac && $1=="sleep"{print $2; exit}')"
+say "FRIDAY_PROBED"
+`;
+
+export type Probe = { ok: true; os: string; said: string; /** Something to know that doesn't stand in the way. */ warn?: string } | { ok: false; at: "reach" | "room"; error: string };
+
+/** What it said, in words: ready, or the one thing to put right there. */
+export function probeResult(out: string, ssh: string): Probe {
+  if (!/^FRIDAY_PROBED$/m.test(out)) {
+    const r = hostResult(out, ssh);
+    return { ok: false, at: "reach", error: "error" in r ? r.error : `Couldn't connect to ${ssh}.` };
+  }
+  const os = out.match(/^FRIDAY_OS (.+)$/m)?.[1]?.trim() ?? "";
+  if (!/^(Linux|Darwin)/.test(os)) return { ok: false, at: "reach", error: `${ssh} looks like a Windows machine. Your crew can live on a Mac or a Linux computer.` };
+  const free = Number(out.match(/^FRIDAY_FREE (\d+)$/m)?.[1] ?? NaN);
+  const gb = (free / 1048576).toFixed(free < 10 * 1048576 ? 1 : 0);
+  if (free < ROOM_KB) return { ok: false, at: "room", error: `${ssh} has ${gb} GB free, and Friday needs 2 GB. Make some room there, then try again.` };
+  if (!/^FRIDAY_GIT$/m.test(out)) return { ok: false, at: "room", error: `${ssh} doesn't have git, which Friday needs. ${os.startsWith("Darwin") ? "Run xcode-select --install there" : "Install it there"}, then try again.` };
+  const node = Number(out.match(/^FRIDAY_NODE_MAJOR (\d+)/m)?.[1] ?? 0);
+  if (node < 22 && !/^FRIDAY_CAN_FETCH$/m.test(out)) return { ok: false, at: "room", error: `${ssh} needs Node 22 or newer. Install it there from nodejs.org, then try again.` };
+  const sleeps = Number(out.match(/^FRIDAY_SLEEPS (\d+)$/m)?.[1] ?? 0);
+  return {
+    ok: true,
+    os,
+    said: `${Number.isNaN(free) ? "Enough room" : `${gb} GB free`}, ${node >= 22 ? `Node ${node}` : "Friday brings Node with it"}`,
+    ...(sleeps > 0 ? { warn: `${ssh} goes to sleep after ${sleeps} minute${sleeps === 1 ? "" : "s"}. Turn that off in its Energy settings, or your crew stops with it.` } : {}),
+  };
 }
 
 /** Why a tunnel's ssh ended, in words for the person, from what it said. */
@@ -624,6 +666,15 @@ export class Hosts {
     return all.filter((h) => !this.records.some((r) => r.ssh === h)).slice(0, 100);
   }
 
+  /** Set by the crew's keeper (crew-home.ts): why a host can't be taken off now, or null. */
+  holds?: (id: string) => Promise<string | null>;
+
+  /** A machine looked over before it is set up; nothing is changed there. */
+  async probe(ssh: string): Promise<Probe> {
+    if (!SSH_HOST.test(ssh)) return { ok: false, at: "reach", error: NOT_A_HOST };
+    return probeResult((await this.run(["--", ssh, "sh -s"], { ms: 45_000, stdin: probeScript() })).out, ssh);
+  }
+
   job(id: string): AddJob | null {
     return this.jobs.get(id) ?? null;
   }
@@ -646,7 +697,7 @@ export class Hosts {
    */
   add(ssh: string, label?: string, update?: string): AddJob | { error: string } {
     ssh = ssh.trim();
-    if (!SSH_HOST.test(ssh)) return { error: "That isn't a host ssh can take: a name from your ~/.ssh/config, a host name, or user@host." };
+    if (!SSH_HOST.test(ssh)) return { error: NOT_A_HOST };
     const was = update ? this.records.find((r) => r.id === update) : undefined;
     if (update && !was) return { error: "There's no such host." };
     if (!was && this.records.some((r) => r.ssh === ssh)) return { error: `${ssh} is already a host. Update it from its row instead.` };
@@ -761,6 +812,8 @@ export class Hosts {
     await this.loaded;
     const h = this.records.find((r) => r.id === id);
     if (!h) return { ok: false, error: "There's no such host." };
+    const held = await this.holds?.(id);
+    if (held) return { ok: false, error: held };
     let left: string | undefined;
     if (!o.forget) {
       const ran = await this.run(["--", h.ssh, "sh -s"], { ms: 60_000, stdin: hostScript({ part: "remove" }) });

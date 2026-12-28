@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { appAddress, browserKey, readOutput, secretField, setBrowserDriver, webPage, type BrowserAnswer, type BrowserAsk } from "../browser-driver.js";
 import { handedBack, handOverKind, handOverStep, screenLane, type PageForSignIn } from "../browser-screen.js";
+import { hideTyped, signInOn, type Login, type SignInEnd } from "../browser-logins.js";
 import { ConsoleBuffer, consoleForAgent, levelOf } from "../page-console.js";
 import { MAIN_LANE } from "../types.js";
 import { fridayHome } from "../own-home.js";
@@ -151,7 +152,7 @@ export function registerBrowser(getWin: () => BrowserWindow | null, fromApp: (e:
     });
     screenWaits.get(key)?.(wc.id);
   });
-  setBrowserDriver({ act: (sid, ask, signal, lane) => act(getWin, sid, lane, ask, signal), wedged, where: (sid, lane) => ((wc) => (wc ? { url: wc.getURL(), title: wc.getTitle() } : null))(current(sid, browserKey(sid, lane))) });
+  setBrowserDriver({ act: (sid, ask, signal, lane) => act(getWin, sid, lane, ask, signal), wedged, where: (sid, lane) => ((wc) => (wc ? { url: hideTyped(wc.getURL()), title: wc.getTitle() } : null))(current(sid, browserKey(sid, lane))), signIn });
   // For a check by hand without a coding tool: FRIDAY_BROWSER_DEBUG=1 puts the driver where the main process's inspector reaches it.
   if (process.env.FRIDAY_BROWSER_DEBUG === "1") (globalThis as Record<string, unknown>).fridayBrowser = (sid: string, ask: BrowserAsk, lane?: string) => act(getWin, sid, lane, ask);
 }
@@ -309,8 +310,8 @@ const READ = `(() => {
     el.setAttribute("data-friday-ref", String(i + 1));
     const tag = el.tagName.toLowerCase();
     const kind = tag === "a" ? "link" : tag === "input" ? "field:" + (el.type || "text") : tag === "textarea" ? "field:text" : tag === "select" ? "select" : el.getAttribute("role") || tag;
-    const label = (el.getAttribute("aria-label") || el.innerText || el.value || el.placeholder || el.title || el.name || el.getAttribute("href") || "").replace(/\\s+/g, " ").trim().slice(0, 90);
-    const extra = tag === "a" ? " → " + el.href.slice(0, 120) : tag === "input" && el.value && el.type !== "password" ? " = " + String(el.value).slice(0, 60) : "";
+    const label = (el.getAttribute("aria-label") || el.innerText || (el.type === "password" || el.hasAttribute("data-friday-secret") ? "" : el.value) || el.placeholder || el.title || el.name || el.getAttribute("href") || "").replace(/\\s+/g, " ").trim().slice(0, 90);
+    const extra = tag === "a" ? " → " + el.href.slice(0, 120) : tag === "input" && el.value && el.type !== "password" && !el.hasAttribute("data-friday-secret") ? " = " + String(el.value).slice(0, 60) : "";
     return "[" + (i + 1) + "] " + kind + " " + JSON.stringify(label) + extra;
   });
   const text = (document.body ? document.body.innerText : "").replace(/\\n{3,}/g, "\\n\\n").trim();
@@ -322,7 +323,7 @@ const BOX = (ref: number) => `(() => {
   if (!el) return null;
   el.scrollIntoView({ block: "center", inline: "center" });
   const r = el.getBoundingClientRect();
-  const label = (el.getAttribute("aria-label") || el.innerText || el.value || el.placeholder || el.title || el.name || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const label = (el.getAttribute("aria-label") || el.innerText || (el.type === "password" || el.hasAttribute("data-friday-secret") ? "" : el.value) || el.placeholder || el.title || el.name || "").replace(/\s+/g, " ").trim().slice(0, 60);
   return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: r.width, h: r.height, tag: el.tagName.toLowerCase(), label: el.type === "password" ? "" : label, top: Math.round(r.top), left: Math.round(r.left) };
 })()`;
 
@@ -340,13 +341,33 @@ const SIGNIN = (ref: number) => `(() => {
     url: location.href,
     password: pw.length > 0,
     inForm: !!form && pw.some((p) => form.contains(p)),
-    label: el ? (el.getAttribute("aria-label") || el.innerText || el.value || el.title || "").replace(/\s+/g, " ").trim().slice(0, 60) : "",
+    label: el ? (el.getAttribute("aria-label") || el.innerText || (el.type === "password" || el.hasAttribute("data-friday-secret") ? "" : el.value) || el.title || "").replace(/\s+/g, " ").trim().slice(0, 60) : "",
     secret: !!el && (String(el.type || "").toLowerCase() === "password" || /(^|\s)(current-password|new-password|one-time-code)/i.test(ac)),
     frames: [...document.querySelectorAll("iframe")].filter(seen).map((f) => String(f.src || "")).filter(Boolean).slice(0, 12).concat([...document.querySelectorAll(".g-recaptcha,.h-captcha,.cf-turnstile")].map((d) => d.className)),
     text: (document.body ? document.body.innerText : "").replace(/\s+/g, " ").slice(0, 1500),
     fields: [...document.querySelectorAll("input,textarea")].filter(seen).slice(0, 12).map((i) => [i.autocomplete, i.getAttribute("autocomplete"), i.name, i.id, i.getAttribute("aria-label"), i.placeholder].filter(Boolean).join(" ")),
   };
 })()`;
+
+/** The world of its own the sign-in script runs in, apart from the page's: its scripts can't stand in for what Friday checks. */
+const SIGN_IN_WORLD = 7331;
+
+/** The person's login typed into a mate's page, on that site only (browser-logins.ts). */
+function signIn(sid: string, lane: string, host: string, login: Login): Promise<SignInEnd> {
+  const wc = current(sid, browserKey(sid, lane));
+  if (!wc) return Promise.resolve({ end: "none" });
+  guard(wc);
+  return signInOn(
+    {
+      url: () => (wc.isDestroyed() ? "" : wc.getURL()),
+      loading: () => !wc.isDestroyed() && wc.isLoading(),
+      look: () => pageFor(wc, 0),
+      run: (code) => wc.executeJavaScriptInIsolatedWorld(SIGN_IN_WORLD, [{ code }]),
+    },
+    host,
+    login,
+  );
+}
 
 /** What a field says it takes, to refuse typing a secret into it (browser-driver.ts secretField). */
 const FIELD = (ref: number) => `(() => {
@@ -410,7 +431,9 @@ async function act(getWin: () => BrowserWindow | null, sid: string, lane: string
   if (before) tellScreen(getWin, sid, ln, before, { action: ask.action, busy: true, ...(ask.text && ask.action === "type" ? { text: ask.text.slice(0, 80) } : {}) });
   let r: BrowserAnswer | undefined;
   try {
-    return (r = await actOn(getWin, sid, ln, ask, crew, signal));
+    r = await actOn(getWin, sid, ln, ask, crew, signal);
+    // A password Friday typed for the person is in nothing a mate reads: a page's words, its console, or its address.
+    return (r = { ...r, output: hideTyped(r.output), ...(r.content ? { content: r.content.map((c) => ((x) => (typeof x.text === "string" ? { ...x, text: hideTyped(x.text) } : x))(c as { text?: unknown })) } : {}) });
   } finally {
     const after = crew ? alive(screens.get(browserKey(sid, ln))) : null;
     if (after) tellScreen(getWin, sid, ln, after, { action: ask.action, busy: false, ...(r?.isError ? { failed: true } : {}), ...(r?.signIn ? { signIn: true } : {}) });

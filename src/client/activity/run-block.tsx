@@ -925,6 +925,9 @@ export const RunBlock = memo(function RunBlock({ item, ctx, active, latest, typi
     setRecording(true);
     void testWork(ctx.sid, ctx.invite, lane).catch((e: Error) => (setRecording(false), ctx.notify(e.message)));
   };
+  // Asked before running and never answered; one still waiting is on its own card below, and one dismissed says so in its own line.
+  const dismissed = new Set(ofType(ctx.events, "ask.cleared", ctx.sid).flatMap((e) => ((was) => (e.body.dismissed && was?.type === "engine.approval" ? was.items : []))(ctx.events.find((x) => x.seq === e.body.of)?.body)));
+  const unanswered = item.asked.filter((a) => a.answer !== "yes" && a.answer !== "no" && !dismissed.has(a.command) && !ctx.state.approvals[lane]?.items.includes(a.command));
   const failedBtn = stillFailing.length > 0 && via && (
     <button
       type="button"
@@ -1594,9 +1597,9 @@ export const RunBlock = memo(function RunBlock({ item, ctx, active, latest, typi
       {/* What its answer claimed passes, held against its turn (claims.ts), isn't said here at all (Arun, 2026-11-18: "get rid of
           this too", of a "Checked:" line; 2026-12-21: "get rid of this in chat please", of "Not so: it said the tests pass, but …
           failed" with its whole command). It still counts where a finished task's state is read (orchestration.ts taskState). */}
-      {item.ended && !didChange(item.diffs.at(-1)?.body.files) && item.asked.some((a) => a.answer !== "yes" && a.answer !== "no") && (
+      {item.ended && !didChange(item.diffs.at(-1)?.body.files) && unanswered.length > 0 && (
         <ul className="rsp-asked" aria-label="What it asked before running">
-          {item.asked.filter((a) => a.answer !== "yes" && a.answer !== "no").map((a, i) => (
+          {unanswered.map((a, i) => (
             <li key={i} className={a.answer}>
               <Icon name={a.answer === "no" ? "x" : a.answer === "yes" ? "check" : "clock"} size={12} />
               <span>Asked before running</span> <code>{a.command}</code>
@@ -2408,8 +2411,8 @@ export function LimitNote({ ctx, lane, resetsAt, canSteer, pass = null, why = ""
       </div>
     );
   const back = resetsAt !== null && resetsAt <= Date.now();
-  // A crew mate whose switch to its fallback waits on you: the card at the foot of its chat asks it (TeammatePage.tsx MateSwitchAsk), once.
-  if (ctx.state.options.team && ((a) => !!a && a.sid === ctx.state.id && a.lane === lane)(mateOn(lane)?.switchAsk)) return null;
+  // A crew mate whose switch to its fallback waits on you: the card at the foot of its chat or room asks it (MateLimits.tsx), once.
+  if (ctx.state.switchAsks?.[lane] && steersLane(ctx.state, ctx.me.id, lane)) return null;
   const next = other ? `Continue on your ${other.label} account now${pass ? `, pass it to ${pass.name}` : ""}, or have it` : pass ? `Pass it to ${pass.name} now, or have it` : null;
   return (
     <div className="limit-card">

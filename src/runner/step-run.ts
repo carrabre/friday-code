@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { globTest, words } from "../release-gates.js";
 import { NON_INTERACTIVE, shellLine } from "./background.js";
+import { spawnApart } from "./apart.js";
 
 /**
  * One step's command for Land it and Release (runner/land.ts, runner/release.ts): a command line run in the platform's shell
@@ -81,7 +82,7 @@ export function runStep(cwd: string, line: string, env: Record<string, string> =
     if (stopped) return { code: 130, out: "", ms: 0, stopped };
     const { bin, args } = shellLine(expanded);
     return await new Promise<{ code: number; out: string; ms: number; stopped: boolean }>((resolve) => {
-      child = spawn(bin, args, {
+      child = spawnApart(bin, args, {
         cwd,
         env: { ...process.env, ...NON_INTERACTIVE, CI: process.env.CI ?? "1", FORCE_COLOR: "0", NO_COLOR: "1", ...env },
         stdio: ["ignore", "pipe", "pipe"],

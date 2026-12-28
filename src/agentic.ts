@@ -1,7 +1,7 @@
 import { asksToGoOn, progressSince, reportsDone, unfinishedPlan } from "./keep-going.js";
 import { DONE_HOLD_HEAD } from "./stop-hook.js";
 import { receiptOf } from "./receipt.js";
-import type { GoalEvidence, Verdict } from "./goal.js";
+import { shownIn, type GoalEvidence, type Verdict } from "./goal.js";
 import type { SessionState } from "./session/projection.js";
 import { MAIN_LANE, type DiffFile, type HubTask, type SessionEvent } from "./types.js";
 
@@ -17,7 +17,7 @@ import { MAIN_LANE, type DiffFile, type HubTask, type SessionEvent } from "./typ
 
 /** Said to every coding tool (engine/hub.ts SYSTEM_NOTE): run the project's check before the summary, and look at a page it changed. */
 export const CHECK_BEFORE_DONE =
-  "Before your summary, run the project's own check (its test command, or what its scripts call the check: the one named for this project at the start, when Friday names one) and say what it printed; fix what it shows is yours. If you changed a page, open it in the Preview and take a screenshot (the friday preview_screenshot tool) to see it as the person will. Friday checks your work after you too, but that is the backstop, not the check.";
+  "Before your summary, run the project's own check (its test command, or the one Friday names) and say what it printed; fix what it shows is yours. If you changed a page, open it in the Preview and take a screenshot (the friday preview_screenshot tool) to see it as the person will.";
 
 /** The project's check, named on a lane's first turn (app.ts briefFor), from the brain or the project's own scripts. */
 export const checkLine = (command: string): string => (command.trim() ? `This project's check: \`${command.trim().slice(0, 200)}\`. Run it before your summary and say what it printed.` : "");
@@ -103,6 +103,7 @@ export function turnEvidence(events: readonly SessionEvent[], state: SessionStat
     tests: receipt.tests,
     commands: receipt.commands.map((c) => ({ command: c.command, ok: c.ok })),
     waiting: !!(state.asks[lane] || state.openQuestions[lane] || state.approvals[lane]),
+    ...shownIn(run),
   };
 }
 

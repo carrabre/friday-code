@@ -72,13 +72,10 @@ export const themeChoice = (): ThemeChoice => {
 
 export function chooseTheme(c: ThemeChoice): void {
   if (c === "system") {
-    // No saved value is what makes the boot script follow the OS.
-    write(KEYS.theme, null);
-    const light = matchMedia("(prefers-color-scheme: light)").matches;
-    setTheme(light ? "light" : "dark");
-    write(KEYS.theme, null);
+    // No saved value is what makes the boot script follow the OS. The desktop window is told System too, not today's light or dark:
+    // held to that, it never heard the computer change (followSystemTheme below).
+    setTheme(matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark", false);
   } else setTheme(c as Theme);
-  document.documentElement.classList.remove("glass");
 }
 
 export const textSize = (): TextSize => {

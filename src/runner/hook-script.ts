@@ -18,13 +18,18 @@ export const STOP_SHIM = `// Friday's Stop hook for a coding tool in a Friday se
 import http from "node:http";
 import { readFileSync } from "node:fs";
 const over = () => process.exit(0);
-setTimeout(over, 27000).unref();
+let limit = setTimeout(over, 27000).unref();
 process.on("uncaughtException", over);
 const parts = [];
 process.stdin.on("error", over);
 process.stdin.on("data", (d) => parts.push(d));
 process.stdin.on("end", () => {
-  const { url, headers } = JSON.parse(readFileSync(process.argv[2] || process.env.${STOP_FILE_VAR}, "utf8"));
+  const { url, headers, wait } = JSON.parse(readFileSync(process.argv[2] || process.env.${STOP_FILE_VAR}, "utf8"));
+  // A question a person answers takes longer than the Stop hook's (screen-hook.ts).
+  if (wait) {
+    clearTimeout(limit);
+    limit = setTimeout(over, wait).unref();
+  }
   const body = Buffer.concat(parts);
   const req = http.request(url, { method: "POST", agent: false, headers: { ...headers, "content-type": "application/json", "content-length": body.length } }, (res) => {
     let said = "";

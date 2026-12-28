@@ -27,6 +27,7 @@ import {
   ResetRow,
   ShortcutsControl,
   TextSizeControl,
+  FrostedRow,
   ThemeControl,
   themeSub,
   VersionRow,
@@ -44,6 +45,7 @@ import { StorageSection } from "../SettingsStorage.js";
 import { WorkspacesSection } from "../SettingsWorkspaces.js";
 import "../workspace-sheet.css";
 import { ChannelsSection } from "../SettingsChannels.js";
+import { ChatApps } from "../ChatApps.js";
 import { PhoneSettings } from "../PhoneSettings.js";
 import { BackdropMoreRows, BackdropRow } from "../SettingsBackdrop.js";
 import { ProjectMemory } from "../ProjectMemory.js";
@@ -91,6 +93,7 @@ export function AppearancePage({ identity }: { identity: Identity }) {
         <SetRow label="Theme" setting="theme" sub={themeSub()}>
           <ThemeControl />
         </SetRow>
+        <FrostedRow />
         <SetRow label="Accent" setting="accent">
           <AccentControl />
         </SetRow>
@@ -295,6 +298,7 @@ export function AppsPage({ identity }: { identity: Identity }) {
     <SetSection id="apps">
       {isLocal() && <ChromeRow />}
       <ChannelsSection identity={identity} />
+      {isLocal() && <ChatApps identity={identity} />}
     </SetSection>
   );
 }

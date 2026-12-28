@@ -306,3 +306,16 @@ test("the one taking a task on is told where the work so far really is (audit 20
   assert.match(whereWorkIs(s, MAIN_LANE, "away"), /on another computer, not in your folder/);
   assert.doesNotMatch(whereWorkIs(s, MAIN_LANE, "copy"), /as it left them/);
 });
+
+test("never to a lane nobody is on: a crew room's own, or in the open-source edition one with no tool and no model of the person's", () => {
+  const [s, e] = session({ lc: engine({}), lx: engine({ tool: "codex", cwd: "/w/codex" }) });
+  const crew = { ...s, options: { ...s.options, team: true } } as SessionState;
+  assert.deepEqual(limitTargets(crew, e, "lc", NOW, undefined, true).map((t) => t.id), ["lx"], "a mate in a folder of its own, not the room");
+  process.env.FRIDAY_EDITION = "local";
+  try {
+    const [t, e2] = session({ lc: engine({}), lx: engine({ tool: "codex" }) });
+    assert.deepEqual(limitTargets(t, e2, "lc", NOW).map((x) => x.id), ["lx"]);
+  } finally {
+    delete process.env.FRIDAY_EDITION;
+  }
+});

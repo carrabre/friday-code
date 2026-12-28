@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { cpus, totalmem } from "node:os";
 import { capBack } from "./orchestration.js";
 import { failureOf, FINISH_HERE, lastLine, NOT_STARTED, overlaps, owned, runningCount, settled, stallWords, waitsStill, type StallWhy } from "./groups.js";
 import { agreementsOf, agreementsText, checkRequest, covers, diffPath, normPath, parseCheck, repoPath, type Agreement } from "./agreements.js";
@@ -11,10 +10,12 @@ const START_AGAIN = 2;
 const START_GAP_MS = 30_000;
 import { budgetState, cantAnswer, CLAIM_WAIT_MS, claimText, clashes, QUIET_MS, settleText, STALE_MS, type Clash, editedPaths, relTo, childBrief, endCheckOf, finishedState, groupOf, isGroup, ladder, lastSaid, mergeOrder, wakeNeeded, parentAskText, retryText, runningRoom, startable, waitingWord, wakeText, watchChild, whatIsLeft, WAKE_BATCH_MS, type ChildFacts, type EndRow, type Group, type GroupTask } from "./groups.js";
 import { codeThread, driverLane, leadOf, taskState, type TaskState } from "./orchestration.js";
+import { LEAVE_STOPPED } from "./held-messages.js";
 import { laneName } from "./session/core.js";
 import { runOf, type SessionState } from "./session/projection.js";
 import { asleep, type Sleeps, type ThreadEnd } from "./sleep.js";
 import { spendOf } from "./spend.js";
+import { computerRoom } from "./start-room.js";
 import { toolNamed, toolOfModel } from "./thread-run.js";
 import { checkingNow, type CheckingNow } from "./checking-now.js";
 import { leavesMore } from "./keep-going.js";
@@ -24,9 +25,8 @@ import type { Rehearsal } from "./thread-combine.js";
 import { draftedMade, draftsWaiting, type CombineState } from "./thread-split.js";
 import { MAIN_LANE, type ClashPick, type EngineTool, type EventBody, type SessionEvent } from "./types.js";
 
-/** Linked threads one group runs at once on this computer (groups.ts runningRoom): from its memory and cores, read once. */
-// FRIDAY_GROUP_ROOM is for measuring (e2e/local-many-threads.spec.ts): the same number at once whatever computer it runs on.
-const ROOM = Number(process.env.FRIDAY_GROUP_ROOM) || runningRoom(totalmem() / 2 ** 30, cpus().length);
+/** Linked threads one group runs at once on this computer (start-room.ts): from its memory and cores, read once. */
+const ROOM = computerRoom();
 
 /**
  * Spec 31 phase 3, the running part: Friday's watcher over each group of linked threads, with no model calls (section 4, jobs 4 to 7).
@@ -56,7 +56,9 @@ export interface GroupDeps {
   /** Kept in `sid`'s log as Friday. */
   append(sid: string, body: EventBody, lane?: string): Promise<{ ok: boolean }>;
   /** A Friday instruction to `lane` of `sid`, and its agent woken. */
-  instruct(sid: string, lane: string, text: string, o?: { agreement?: true }): Promise<boolean>;
+  instruct(sid: string, lane: string, text: string, o?: { agreement?: true; /** The person's own press, not Friday going on by itself. */ press?: true }): Promise<boolean>;
+  /** The same, kept until that agent next runs: it wakes nobody. */
+  later?(sid: string, lane: string, text: string): Promise<boolean>;
   /**
    * Opens a task's thread under `parent`: a new session filed under it (options.parent), its own copy of the code, its one agent on
    * `tool` (the split's, else the parent driver's), its brief as given, and thread.started kept in the parent. Returns the new sid.
@@ -408,6 +410,8 @@ export class GroupWatch {
   private runningHere = new Map<string, number>();
   /** Groups with tasks not started yet: looked at again when a thread ends anywhere, since a place may have come free. */
   private waitingGroups = new Set<string>();
+  /** Parents whose ends noted before this start have been looked at once (look). */
+  private recalled = new Set<string>();
   /** Children's ends waiting to wake their parent's driver, batched. */
   private ends = new Map<string, { list: Ended[]; timer: NodeJS.Timeout }>();
   private settles = new Map<string, { list: Clash[]; timer: NodeJS.Timeout }>();
@@ -1081,6 +1085,19 @@ export class GroupWatch {
     );
 
     const waits = { ...(this.d.waits?.quiet ? { quiet: this.d.waits.quiet } : {}), ...(this.d.waits?.noChange ? { noChange: this.d.waits.noChange } : {}) };
+    // An end noted just before Friday closed, its word to the parent's agent still in the batch: told now, or that agent waited for
+    // good. Only one the parent has had no turn and no message since, so nothing is said twice.
+    if (!this.recalled.has(parent)) {
+      this.recalled.add(parent);
+      const since = pEvents.findLast((e) => e.body.type === "instruction" || e.body.type === "run.started")?.seq ?? 0;
+      for (const t of g.tasks) {
+        const k = t.sid ? kids.get(t.sid) : undefined;
+        const w = k && g.watched.findLast((x) => x.sid === t.sid && x.endSeq !== undefined && x.endSeq === k.facts.endSeq);
+        if (!k || !w || w.seq <= since || !["finished", "blocked", "cut"].includes(w.kind) || k.facts.state === "running") continue;
+        if (w.kind === "cut" && !k.facts.stopped && !k.facts.limited) continue;
+        this.ended(parent, pLane, { sid: k.facts.sid, endSeq: w.endSeq!, title: t.title, state: k.facts.state, files: k.facts.changed.length, said: lastSaid(k.events), check: "", ...(k.facts.stopped ? { why: "stopped" as const } : k.facts.limited ? { why: "limit" as const } : {}) });
+      }
+    }
     /** A thread finished this pass: the finished ones are merged together in the background (roll). */
     let rolled = false;
 
@@ -1168,7 +1185,7 @@ export class GroupWatch {
       const now2 = await this.children(g2);
       // (Quiet asks are kept as "stuck" too.) Also any whose thread now stands finished or at work: "quiet without finishing" stayed up beside a thread the
       // sidebar ticked done (Arun, 2026-12-14).
-      for (const o of g2.open.filter((x) => x.kind === "stuck" && x.sid)) {
+      for (const o of g2.open.filter((x) => (x.kind === "stuck" || x.kind === "failed") && x.sid)) {
         const k = now2.get(o.sid!);
         if (k && (finishedState(k.facts.state) || k.facts.state === "running" || k.events.some((e) => e.ts > o.ts && (e.body.type === "agent.message" || e.body.type === "agent.diff" || e.body.type === "run.ended"))))
           await this.d.append(parent, { type: "group.answered", id: o.id, choice: "moved" });
@@ -1485,7 +1502,9 @@ export class GroupWatch {
     // Only with something to do (groups.ts wakeNeeded): the rest is said by each thread's Update card.
     if (!wakeNeeded(b.list, going)) return;
     const changes = g.tasks.some((t) => t.sid && !t.shared && (kids.get(t.sid)?.facts.changed.length ?? 0) > 0);
-    await this.d.instruct(parent, await this.lead(parent, lane), wakeText(b.list, going, changes, held));
+    const text = wakeText(b.list, going, changes, held);
+    if (this.d.later && b.list.every((x) => x.why === "stopped")) return void (await this.d.later(parent, await this.lead(parent, lane), `${text} ${LEAVE_STOPPED}`));
+    await this.d.instruct(parent, await this.lead(parent, lane), text);
     await this.d.append(parent, watchNote("", "", "woke", { detail: b.list.map((x) => x.title).join(", ") }));
   }
 
@@ -1530,7 +1549,7 @@ export class GroupWatch {
     if (choice === "decide" || choice === "go") {
       if (!e.sid) return { ok: false, error: "That thread isn't in the group any more." };
       const child = await this.d.state(e.sid);
-      const sent = await this.d.instruct(e.sid, driverLane(child), choice === "decide" ? "Go with your best judgment on what you asked, and carry on until the task is done." : "Carry on until the task is done.");
+      const sent = await this.d.instruct(e.sid, driverLane(child), choice === "decide" ? "Go with your best judgment on what you asked, and carry on until the task is done." : "Carry on until the task is done.", { press: true });
       if (!sent) return { ok: false, error: "It couldn't be reached. Open it to see why." };
     }
     if (choice === "tool" || choice === "takeover") {

@@ -2903,10 +2903,10 @@ a.rsp-chip.link:hover { color: var(--ink); background: var(--hover); }
 .stop-filled { transform: scale(.72); }
 /* A narrow reply's row (Arun, 2026-12-15: "make the coding chat more cleaner"): its icons and sources on the first line with the
    tokens at its end, and what to do next ("Keep this going", "Fix it") on a line of its own under them, lined up with the first
-   icon, rather than wrapped wherever they fell. A wide one keeps them all on one line. */
+   icon, rather than wrapped wherever they fell. A wide one keeps them all on one line. Icons alone stay on the first line. */
 .rsp-actions-row { container-type: inline-size; }
 @container (max-width: 640px) {
-  .rsp-actions > .rsp-extras { order: 3; flex-basis: 100%; margin: -2px 0 0 2px; }
+  .rsp-actions > .rsp-extras:has(> :not(.icon-btn, .size-7)) { order: 3; flex-basis: 100%; margin: -2px 0 0 2px; }
 }
 .rsp-act-used { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; } /* audit CODE-11 B */
 .rsp-text-btn { min-height: 24px; padding: 3px 0; border: 0; background: none; color: var(--text-muted); font: 500 13px/18px var(--font); cursor: pointer; transition: color var(--t-hover) var(--ease-out); }
@@ -8219,6 +8219,8 @@ html .shell:not(.with-panel) .main { margin-left: 0 !important; border-left: 1px
      controls give way first: "1 waiting on you" says only its count (2026-10-29: the Crew room's title was crushed to "C."
      at 420 by the 52px and a row of controls that never shrank). */
   html:not(.desktop) .shell > .main > .session-view > .topbar:first-child { padding-left: 48px; }
+  /* The side panel over the whole row covers that top bar: its way back starts clear of the same button. */
+  html:not(.desktop) .shell:has(> .main > .session-view > .topbar:first-child) .bench-tabs:has(> .bench-back) { padding-left: 44px; }
   .session-view > .topbar .tb-left { min-width: min(96px, 30vw); }
   .session-view > .topbar .tb-right { flex-shrink: 1; min-width: 0; }
 }
@@ -12023,44 +12025,56 @@ button.cd-row:hover, .cd-rw[data-open] > .cd-row { background: var(--hover); }
    sidebar of 2026-10-25 went back to solid as too faint (2026-10-27: "make the side more opaque"): these keep text at the
    contrast the solid look has. Somewhat opaque, the desktop seen only slightly through it (Arun, 2026-11-16: "should be
    somewhat opaque on the background so you can see the desktop slightly"). */
+/* Only the frame is see-through: the sidebar, the rail, the bar and, a little, the page (--page-glass). Every surface on it is solid,
+   by its colours here rather than a list of names (Arun, 2026-12-24: "there are still components whos opacity is basicalyl see
+   through and it isnt good"): the page's own colour was the see-through one, so whatever borrowed it (sticky heads, pop-ups, a side
+   panel's tabs) let the chat read through, and cards were 5.5% white with nothing blurred behind them (.glass-native below). */
 html.glass.dark {
-  --bg: rgb(24 24 27 / .56);
+  --page-glass: rgb(24 24 27 / .78);
+  --bg: #1d1d20;
   --sidebar: rgb(14 14 17 / .44);
-  --panel: rgb(28 28 31 / .58);
-  --card: rgb(255 255 255 / .055);
-  --card-2: rgb(255 255 255 / .08);
-  --hover: rgb(255 255 255 / .07);
-  --hover-strong: rgb(255 255 255 / .1);
-  --muted: rgb(255 255 255 / .06);
-  --code-bg: rgb(0 0 0 / .28);
+  --panel: #202023;
+  --card: #26262a;
+  --card-2: #2e2e33;
+  --hover: #2e2e33;
+  --hover-strong: #36363b;
+  --muted: #2c2c31;
+  --code-bg: #17171a;
   --violet-hover: rgb(255 255 255 / .08);
   --border: rgb(255 255 255 / .09);
   --border-strong: rgb(255 255 255 / .15);
-  --glass-float: rgb(34 34 38 / .74);
+  --glass-float: #28282c;
   --glass-edge: rgb(255 255 255 / .14);
   --glass-hi: rgb(255 255 255 / .06);
   --text-muted: #a3a3a8;
   --faint: #a3a3a8;
 }
 html.glass:not(.dark) {
-  --bg: rgb(252 252 251 / .6);
+  --page-glass: rgb(250 250 249 / .8);
+  --bg: #f8f8f7;
   --sidebar: rgb(246 246 244 / .46);
-  --panel: rgb(255 255 255 / .55);
-  --card: rgb(255 255 255 / .62);
-  --card-2: rgb(0 0 0 / .045);
-  --hover: rgb(0 0 0 / .05);
-  --hover-strong: rgb(0 0 0 / .075);
-  --muted: rgb(0 0 0 / .045);
-  --code-bg: rgb(255 255 255 / .55);
+  --panel: #fafaf9;
+  --card: #ffffff;
+  --card-2: #eeeeec;
+  --hover: #eeeeec;
+  --hover-strong: #e6e6e4;
+  --muted: #eeeeec;
+  --code-bg: #f3f3f1;
   --violet-hover: rgb(0 0 0 / .05);
   --border: rgb(0 0 0 / .08);
   --border-strong: rgb(0 0 0 / .13);
-  --glass-float: rgb(255 255 255 / .78);
-  --glass-edge: rgb(255 255 255 / .7);
+  --glass-float: #ffffff;
+  --glass-edge: rgb(0 0 0 / .1);
   --glass-hi: rgb(255 255 255 / .55);
   --text-muted: #5d5d63;
   --faint: #5d5d63;
 }
+/* On the frame a hover and a chip stay a wash, so the glass under them isn't cut into blocks. */
+html.glass.dark :is(.sb-panel, .session-view > .topbar) { --card-2: rgb(255 255 255 / .08); --hover: rgb(255 255 255 / .07); --hover-strong: rgb(255 255 255 / .1); --muted: rgb(255 255 255 / .06); }
+html.glass:not(.dark) :is(.sb-panel, .session-view > .topbar) { --card-2: rgb(0 0 0 / .045); --hover: rgb(0 0 0 / .05); --hover-strong: rgb(0 0 0 / .075); --muted: rgb(0 0 0 / .045); }
+/* The page. A colour theme of one's own keeps its own ground. */
+html.glass .main { background: var(--page-glass) !important; }
+html.glass.themed { --page-glass: var(--bg); }
 
 /* The ground: the desktop itself where the window has the system's blur; otherwise a soft one drawn here, fixed behind the app. */
 html.glass, html.glass body, html.glass #root, html.glass .shell { background: transparent !important; }
@@ -12093,15 +12107,15 @@ html.glass .composer-box :is([data-slot="input-group"], .group\/input-group) { b
 /* The sidebar and the rail let the most through; their rows' hover and selection a soft wash. */
 html.glass :is(.dass-sidebar, .sidebar, [data-slot="sidebar"]) { background: var(--sidebar) !important; }
 @media (prefers-reduced-transparency: reduce) {
-  html.glass.dark { --bg: #1b1b1e; --sidebar: #151518; --panel: #1d1d20; --glass-float: #232327; }
-  html.glass:not(.dark) { --bg: #fafaf9; --sidebar: #f2f2f0; --panel: #fafaf9; --glass-float: #ffffff; }
+  html.glass.dark { --page-glass: #1d1d20; --sidebar: #151518; }
+  html.glass:not(.dark) { --page-glass: #f8f8f7; --sidebar: #f2f2f0; }
 }
 
 /* Glass, the details (Arun, 2026-11-16: "also better details too"). Light catches the top edge of everything raised; what is
    chosen is a brighter pane rather than a grey fill; quiet buttons are glass too; the drawn ground has a fine grain so its
    colours never band. */
-html.glass.dark { --glass-pane: rgb(255 255 255 / .065); --glass-pane-hover: rgb(255 255 255 / .1); --glass-pane-on: rgb(255 255 255 / .12); --glass-line: rgb(255 255 255 / .1); --glass-ring: rgb(255 255 255 / .16); }
-html.glass:not(.dark) { --glass-pane: rgb(255 255 255 / .5); --glass-pane-hover: rgb(255 255 255 / .7); --glass-pane-on: rgb(255 255 255 / .82); --glass-line: rgb(0 0 0 / .07); --glass-ring: rgb(0 0 0 / .12); }
+html.glass.dark { --glass-pane: #2a2a2e; --glass-pane-hover: #343439; --glass-pane-on: #37373c; --glass-line: rgb(255 255 255 / .1); --glass-ring: rgb(255 255 255 / .16); }
+html.glass:not(.dark) { --glass-pane: #f4f4f2; --glass-pane-hover: #ebebe9; --glass-pane-on: #ffffff; --glass-line: rgb(0 0 0 / .07); --glass-ring: rgb(0 0 0 / .12); }
 
 /* The grain over the drawn ground (none over the system's own blur, which has its own). */
 html.glass:not(.glass-native) body::before {
@@ -12280,14 +12294,11 @@ html.desktop-mac[data-band="session"].rail-docked .shell:has(.sb-rail-on) .sv-bo
 .ho-keep-faces > * + * { margin-left: -5px; }
 .ho-keep-faces > * { border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
 
-/* Heads and bars a list scrolls under: firmer than what floats (74% let a row passing under them read through their words; Arun,
-   2026-11-18: "also fix this transparency too"), the desktop's colour still faintly there; solid with Reduce transparency. */
-html.glass.dark { --glass-band: rgb(34 34 38 / .92); }
-html.glass:not(.dark) { --glass-band: rgb(255 255 255 / .9); }
-@media (prefers-reduced-transparency: reduce) {
-  html.glass.dark { --glass-band: #232327; }
-  html.glass:not(.dark) { --glass-band: #ffffff; }
-}
+/* Heads and bars a list scrolls under: solid, so a row passing under them never reads through their words (Arun, 2026-11-18: "also fix this
+   transparency too"). */
+html.glass { --glass-band: var(--bg); }
+/* A row of tabs' track: a solid step off the page, not a tint. */
+html.glass .main .ui-segc { background: var(--muted); }
 html.glass :is(
   .bench-tabs, .ap-head, .attach-inside-head, .gitp-head, .nag-head, .wsp-head, .plan-rows-head, .page-inner > .status-bar,
   .board-page .bd-status-bar, .tl-day, .si-group, .sheet th, .sheet .sheet-key, .sheet .sheet-n, .dp-card .rsp-diff:not(.rsp-diff-closed) > .rsp-diff-top,

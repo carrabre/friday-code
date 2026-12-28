@@ -164,6 +164,19 @@ export function NeedsYou({ identity, recents, onReview, onCrew, onBoard }: { ide
     }
   };
 
+  // Gone for good, with nothing sent to its agent, where Not now only puts it off (needs-you.ts drop).
+  const dismiss = async (n: Need) => {
+    if (busy) return;
+    setBusy(n.id);
+    await api(identity, "/api/needs-you/dismiss", { method: "POST", body: JSON.stringify({ id: n.id, drop: true }) }).then(
+      () => (setSaid(`Dismissed: ${n.text}`), after(n)),
+      () => {},
+    );
+    setBusy("");
+    dispatchEvent(new Event("friday:attention"));
+    void load();
+  };
+
   const notNow = async (n: Need) => {
     if (n.putOff) return;
     // A review too, by its id, so it stays put off on every count and after a reload; the counts read it again once it is kept.
@@ -361,6 +374,11 @@ export function NeedsYou({ identity, recents, onReview, onCrew, onBoard }: { ide
                       {!n.putOff && (
                         <button type="button" className="btn small ghost ny-quiet" onClick={() => void notNow(n)} title="x">
                           Not now
+                        </button>
+                      )}
+                      {!n.live && (n.kind === "approval" || n.kind === "question" || n.kind === "ask") && (
+                        <button type="button" className="btn small ghost ny-quiet" aria-disabled={!!busy || undefined} onClick={() => void dismiss(n)} title="It's no longer needed. Nothing is sent to the agent">
+                          Dismiss
                         </button>
                       )}
                       <button type="button" className="btn small ghost ny-quiet" onClick={() => open(n)} title="o">

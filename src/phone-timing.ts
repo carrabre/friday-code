@@ -19,7 +19,7 @@ export type PhoneWhen = "failure" | "question";
 /** Which timer an event starts: a run that stopped on its own is a failure; the things that wait on a person are questions. */
 export function whenFor(type: string, outcome?: string): PhoneWhen | null {
   if (type === "run.ended") return outcome === "done" ? null : "failure";
-  return ["engine.approval", "agent.question", "handover.offered", "control.requested", "role.requested", "peer.held"].includes(type) ? "question" : null;
+  return ["engine.approval", "agent.question", "handover.offered", "control.requested", "role.requested", "peer.held", "teammate.switchask"].includes(type) ? "question" : null;
 }
 
 export const delayFor = (when: PhoneWhen, wait = QUESTION_WAIT_MS): number => (when === "failure" ? FAILURE_GATHER_MS : wait);

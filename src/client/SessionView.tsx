@@ -69,7 +69,7 @@ const LinkedThreadDialog = lazy(() => import("./second-writer-offer.js").then((m
 import type { Focus } from "../focus.js";
 import { CLASS_LABEL, COMMAND_CLASSES, type CommandClass } from "../command-class.js";
 import { FocusContext, herePublisher } from "./focusStore.js";
-import { MateHeaderTitle, MatePill, mateOn, RoomMenu, RoomPill, TeamFaces, teamTitle, threadLaneOf } from "./Teammates.js";
+import { MateHeaderTitle, MatePill, mateOn, RoomMenu, RoomPill, TeamFaces, teamTitle, threadLaneOf, useWhoseChat } from "./Teammates.js";
 import { setMateTab, useMateTab } from "./mate-tab.js";
 const TeamPlan = lazy(() => import("./TeamPlan.js"));
 const CommitPeek = lazy(() => import("./CommitPeek.js").then((m) => ({ default: m.CommitPeek })));
@@ -764,6 +764,7 @@ export function SessionView({
   // The agent in view, one choice for the page (agentFocus.ts): the agent the panels follow, and in a split the column in
   // use. Choosing one that no column shows (⌃4, the palette, ⌘J to another agent) goes back to one chat, on it.
   const focused = useFocusedAgent(sid);
+  const whose = useWhoseChat(sid, focused);
   // A crew mate's Settings asked for from elsewhere (its row's Edit…): opened in the side panel, below.
   const mateTab = useMateTab(focused);
   // A team's room has no folder of its own (teammates.ts): its panels show the lead's, the teammate it writes to.
@@ -821,7 +822,7 @@ export function SessionView({
     if (!s.state?.options.team) return void focusAgent(sid, ALL);
     const t = setTimeout(() => focusAgent(sid, ALL), 4_000);
     return () => clearTimeout(t);
-  }, [focused, laneIds, sid, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [focused, laneIds, sid, loaded, whose]); // eslint-disable-line react-hooks/exhaustive-deps
   // "/" jumps to the message box.
   useKeyAction("composer.focus", (e) => {
     if (offstage()) return false;

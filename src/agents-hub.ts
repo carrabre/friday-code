@@ -208,6 +208,8 @@ export function hubOf(state: SessionState, events: SessionEvent[], meId = "", /*
     if (now.held?.kind === "question" && question) return { ...rest, line: `${needsYou ? "Asking you" : `Asking ${on}`}: ${clip(question.question.split("\n")[0]!, 44)}` };
     if (now.held?.kind === "approval" && ask) return { ...rest, line: ask.items.length ? `${needsYou ? "Needs you" : now.word}: ${clip(ask.items[0]!, 44)}` : rest.now.word };
     if (now.held?.kind === "ask" && decision) return { ...rest, line: `${needsYou ? "Needs a decision" : now.word}: ${clip(decision.question, 44)}` };
+    const sw = run !== "running" ? state.switchAsks?.[lane] : undefined;
+    if (now.held && sw) return { ...rest, line: `${needsYou ? "Needs a decision" : now.word}: Carry on with ${engineName(sw.to)}?` };
     if (now.held) return { ...rest, line: rest.now.word };
     // Being started on another computer (place-step.ts): the step in a few words, the thread's top line has the rest.
     if (lane === MAIN_LANE && state.placing && !state.engines[MAIN_LANE]?.online) return { ...rest, line: state.placing.step === "failed" ? clip(`Couldn't start · ${state.placing.why ?? "on " + state.placing.name}`, 60) : `${now.word} · ${state.placing.name}` };

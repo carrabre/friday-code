@@ -1,12 +1,14 @@
+import { givenByPerson } from "../person-named.js";
 import { ownPlan } from "../own-plan.js";
 import { callDoing } from "../step-words.js";
 import type { GoalState } from "../goal.js";
-import { engineName, liveMachine, MAIN_LANE, EFFORT_LEVELS, MODEL_DEFAULT_PICK, type BoardTaskDef, type EngineEffort, type EngineTool, type HubState } from "../types.js";
+import { engineName, liveMachine, MAIN_LANE, ACP_EFFORT_TOOLS, effortsFor, MODEL_DEFAULT_PICK, type BoardTaskDef, type EngineEffort, type EngineTool, type HubState } from "../types.js";
 import { parseAsks, type Ask } from "../ask-parse.js";
 import type {
   ActorRef,
   Attachment,
   DiffFile,
+  DiffRest,
   EngineInfo,
   Lane,
   LinkRole,
@@ -142,6 +144,8 @@ export interface MemberState {
 export interface SessionState {
   id: string;
   title: string;
+  /** Its name was given by a person (person-named.ts): Friday and agents never change it. */
+  named?: true;
   ownerId: string;
   /** The workspace this belongs to; "" for sessions older than workspaces. */
   workspaceId: string;
@@ -205,6 +209,8 @@ export interface SessionState {
   refusedStop?: Record<string, { seq: number; item: string }>;
   /** Each lane whose conversation a person deleted (lane.cleared), by that event's seq: what came before it is gone from view. */
   cleared?: Record<string, number>;
+  /** Messages between agents a guard held back, until Friday hands them over (held-messages.ts). */
+  heldTalk?: Record<string, import("../held-messages.js").HeldMessage>;
   /** Agents to wake when what they wait on happens (wake.set), until it does (wake.fired) or they're called off. */
   wakes?: Record<string, { id: string; lane: string; on: { lane?: string; task?: string; thread?: string; at?: number; person?: true; threads?: { threads: string[]; told: Record<string, number> } }; then: string; seq: number; auto?: true; wait?: true }>;
   /** Files each lane's agent said it is about to change (files.held) and hasn't let go: until it releases them or its run ends. */
@@ -248,6 +254,8 @@ export interface SessionState {
    * one quiet or stuck, the budget's pause. By escalation id, until answered (group.answered).
    */
   groupAsks?: Record<string, { seq: number; kind: "failed" | "stuck" | "budget" | "clash"; title: string; what: string; sid?: string; /** For a stall, why: which two answers fit (groups.ts stallActs). */ why?: "asked" | "stopped" | "silent" | "slow" }>;
+  /** Crew mates waiting on the person's yes to go on with a fallback, by lane (crew-limits.ts): until answered, or the lane works again. */
+  switchAsks?: Record<string, { seq: number; mate: string; name: string; from: EngineTool; to: EngineTool; or?: EngineTool[]; until: number | null; why: "limit" | "mark" | "signedOut"; used?: number }>;
   /**
    * The linked threads this thread planned that haven't started yet (a split's waiting tasks, by title): the sidebar counts them with
    * the started ones and lists them as quiet queued rows (spec 31 phase 3: one count rule everywhere).
@@ -317,7 +325,7 @@ export interface SessionState {
    */
   engines: Record<string, LaneEngine>;
   /** Latest change set each CLI lane reported. */
-  diffs: Record<string, { seq: number; base: string; files: DiffFile[]; more?: string[] }>;
+  diffs: Record<string, { seq: number; base: string; files: DiffFile[]; more?: string[]; rest?: DiffRest }>;
   /** The session's hub (hubs.ts), the newest one planned, and where each of its tasks stands. */
   hub: HubState | null;
   /** The done condition somebody set for an agent's work, and how the turns since have read against it (goal.ts). */
@@ -373,6 +381,8 @@ export interface SessionState {
    * engine, which every attach replaces whole: a reconnect would have wiped it. May be missing from a state cached before it.
    */
   efforts?: Record<string, EngineEffort>;
+  /** The tool a lane's pinned effort was set for, where that isn't the one on it: it is kept as that tool attaches, and only then. */
+  effortsAhead?: Record<string, EngineTool>;
   /**
    * A model picked for a lane's coding tool mid-run (`lane.model`): its next turns run on it until its runner attaches again with
    * it. "" is the tool's own default. May be missing from a state cached before it.
@@ -492,7 +502,7 @@ export interface MeshAsk {
   text: string;
   hop: number;
   by: { id: string; name: string } | null;
-  reply?: { text: string; seq: number; auto?: boolean; /** Stopped before it was done (mesh.replied short): not a result. */ short?: boolean };
+  reply?: { text: string; seq: number; auto?: boolean; /** Stopped before it was done (mesh.replied short): not a result. */ short?: boolean; /** By a person (mesh.replied person). */ person?: true };
   /** Work the lead assigned (assign_task), not a question. */
   task?: boolean;
   /** Where the asker stopped waiting (mesh.unwaited): an answer logged after this reaches it as a message. */
@@ -730,13 +740,16 @@ export function initialState(id: string): SessionState {
 
 /**
  * The effort a lane's next turn runs at: its pinned level when its tool takes that level, else what the router picked (Auto
- * passes that through). A tool with no effort control gets none from either. Undefined passes no effort at all.
+ * passes that through). A tool with no effort control gets none from either. Undefined passes no effort at all. A pin on an ACP
+ * tool whose levels aren't known yet goes with the turn: its runner learns them as the conversation opens, and sends only one it has.
  */
 export function laneEffort(s: SessionState, lane: string, tool: EngineTool | undefined, routed?: string): string | undefined {
   const e = s.engines[lane];
-  const takes = (tool && EFFORT_LEVELS[tool]) || (e?.tool === tool ? e?.efforts : undefined) || [];
-  if (!takes.length) return undefined;
+  if (!tool) return undefined;
+  const takes = effortsFor(e?.tool === tool ? e : { tool }, s.nextModels?.[lane] ?? (e?.tool === tool ? e.model : undefined));
   const pinned = s.efforts?.[lane];
+  if (!takes) return ACP_EFFORT_TOOLS.has(tool) ? pinned : undefined;
+  if (!takes.length) return undefined;
   return pinned && takes.includes(pinned) ? pinned : routed;
 }
 
@@ -749,14 +762,29 @@ export function laneNextModel(s: Pick<SessionState, "nextModels">, lane: string)
   return m === undefined ? undefined : m || MODEL_DEFAULT_PICK;
 }
 
+/** Whether a crew mate's lane already runs at its level, or will as its tool attaches: nothing to say in the log. */
+export function effortSettled(s: SessionState | null | undefined, lane: string, t: { tool: EngineTool; effort?: EngineEffort }): boolean {
+  const on = s?.effortsAhead?.[lane] ?? s?.engines[lane]?.tool;
+  return (on === t.tool ? s?.efforts?.[lane] : undefined) === t.effort;
+}
+
 /**
  * Whether a lane's pinned effort goes when `next` takes the lane: a level picked for one tool on one person's computer is not
- * a pick for another tool, or for somebody else's. The same host coming back with the same tool keeps it.
+ * a pick for another tool, or for somebody else's. The same host coming back with the same tool keeps it, and so does the tool a
+ * level was set for before it was there (`effortsAhead`).
  */
 export function effortResets(s: SessionState, lane: string, next: { tool?: EngineTool; hostId: string }): boolean {
   if (!s.efforts?.[lane]) return false;
+  const ahead = s.effortsAhead?.[lane];
+  if (ahead) return ahead !== next.tool;
   const prev = s.engines[lane];
   return !prev || prev.tool !== next.tool || prev.hostId !== next.hostId;
+}
+
+/** The lane's pin goes back to Auto when the model it runs on next is known not to have that level: what is kept is what is shown. */
+function dropUnfitEffort(s: SessionState, lane: string, e: EngineInfo | undefined, model?: string): void {
+  const pinned = s.efforts?.[lane];
+  if (pinned && e?.tool && effortsFor(e, model)?.includes(pinned) === false) delete s.efforts![lane];
 }
 
 /** The local CLI reserved for a lane, if any. */
@@ -928,7 +956,7 @@ export function can(s: SessionState, userId: string, perm: Permission): boolean 
 }
 
 /** What a lane no longer in the session changes nothing with (apply): its run, its queue and what it asks. */
-const GONE_LANE_NOOP = new Set<SessionEvent["body"]["type"]>(["instruction", "instructions.delivered", "instructions.requeued", "run.started", "run.ended", "run.resume", "run.pause", "run.cancel", "agent.question", "engine.approval"]);
+const GONE_LANE_NOOP = new Set<SessionEvent["body"]["type"]>(["instruction", "instructions.delivered", "instructions.requeued", "run.started", "run.ended", "run.resume", "run.pause", "run.cancel", "agent.question", "engine.approval", "ask.cleared"]);
 
 /** Pure-ish reducer (mutates `s` for speed; callers own the object). */
 function addLane(s: SessionState, lane: Lane, seq: number): void {
@@ -964,6 +992,18 @@ function claim(s: SessionState, ev: SessionEvent, path: string): void {
     return;
   }
   s.claims.push({ path, lane, by: { id: ev.actor.id, name: ev.actor.name }, seq: ev.seq });
+}
+
+const plainAsk = (q: string): string => q.replace(/[*_`]+/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+/** Whether a question is one still open and unanswered, to the same person and with the same choices, asked again. */
+const sameAsk = (open: OpenQuestion | undefined, b: { question: string; to: string; options?: string[] }): boolean =>
+  !!open && open.answer === undefined && open.to === b.to && plainAsk(open.question) === plainAsk(b.question) && (open.options ?? []).join("\n") === (b.options ?? []).join("\n");
+
+/** Its task stopped: what the lane was asking for it goes too. A yes to it later would have started stopped work again. */
+function dropAsks(s: SessionState, lane: string): void {
+  delete s.openQuestions[lane];
+  delete s.approvals[lane];
+  delete s.asks[lane];
 }
 
 export function apply(s: SessionState, ev: SessionEvent): SessionState {
@@ -1011,6 +1051,7 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       s.options = mergeOptions(s.options, b.options);
       dropBroadScripts(s);
       if (b.title) s.title = b.title;
+      if (givenByPerson(ev)) s.named = true;
       // A policy that no longer lets somebody drive takes their asks with it: left standing, a handoff could still grant them the wheel.
       if (b.options?.policy) s.pendingRequests = s.pendingRequests.filter((r) => canDriveLane(s, r.id, r.lane));
       break;
@@ -1283,6 +1324,15 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
     case "task.handed":
       (s.handedOn ??= {})[b.lane] = ev.seq;
       break;
+    case "teammate.switchask": {
+      const { type: _, again: __, lane: l, ...ask } = b;
+      (s.switchAsks ??= {})[l] = { seq: ev.seq, ...ask };
+      break;
+    }
+    case "teammate.switchanswered":
+    case "teammate.switched":
+      if (s.switchAsks) delete s.switchAsks[b.lane];
+      break;
     case "group.escalated":
       (s.groupAsks ??= {})[b.id] = { seq: ev.seq, kind: b.kind, title: b.title, what: b.what, ...(b.sid ? { sid: b.sid } : {}), ...(b.why ? { why: b.why } : {}) };
       break;
@@ -1299,9 +1349,11 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
     case "lane.effort":
       if (b.effort) (s.efforts ??= {})[lane] = b.effort;
       else if (s.efforts) delete s.efforts[lane];
+      if (b.effort && b.tool && b.tool !== s.engines[lane]?.tool) (s.effortsAhead ??= {})[lane] = b.tool;
+      else if (s.effortsAhead) delete s.effortsAhead[lane];
       break;
     case "lane.model":
-      if (b.model !== null) (s.nextModels ??= {})[lane] = b.model;
+      if (b.model !== null) ((s.nextModels ??= {})[lane] = b.model), dropUnfitEffort(s, lane, s.engines[lane], b.model);
       else if (s.nextModels) delete s.nextModels[lane];
       break;
     case "lane.terminal":
@@ -1437,6 +1489,7 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       if (s.terminals) delete s.terminals[b.laneId];
       for (const w of Object.values(s.wakes ?? {})) if (w.lane === b.laneId || w.on.lane === b.laneId) delete s.wakes![w.id];
       if (s.efforts) delete s.efforts[b.laneId];
+      if (s.effortsAhead) delete s.effortsAhead[b.laneId];
       if (s.nextModels) delete s.nextModels[b.laneId];
       if (s.othersFull) delete s.othersFull[b.laneId];
       s.lanes = s.lanes.filter((l) => l.id !== b.laneId);
@@ -1447,15 +1500,19 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       delete s.engines[b.laneId];
       delete s.diffs[b.laneId];
       delete s.resumes[b.laneId];
+      if (s.switchAsks) delete s.switchAsks[b.laneId];
       delete s.approvals[b.laneId];
       s.pendingRequests = s.pendingRequests.filter((r) => r.lane !== b.laneId);
       delete s.openQuestions[b.laneId];
       delete s.asks[b.laneId];
+      // And a message held for it, which nobody could let through any more.
+      if (s.peersHeld) s.peersHeld = s.peersHeld.filter((h) => h.lane !== b.laneId);
       // The shepherd hands its fixes to its agent: with that agent gone it went on handing them to nobody.
       if (s.shepherd?.lane === b.laneId) s.shepherd = null;
       break;
     case "engine.expected":
       if (effortResets(s, lane, b)) delete s.efforts![lane];
+      if (s.effortsAhead) delete s.effortsAhead[lane];
       // Whose computer it is, whose say: another host starts from the default, others' messages stopping at Edits.
       if (s.othersFull && s.engines[lane]?.hostId !== b.hostId) delete s.othersFull[lane];
       s.engines[lane] = { tool: b.tool, hostId: b.hostId, hostName: b.hostName, cwd: "", mode: "full", online: false, sinceSeq: ev.seq, offlineAt: ev.ts, ...(b.repo ? { repo: b.repo } : {}) };
@@ -1463,6 +1520,8 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
     case "engine.attached": {
       // Decided here from the engine it replaces, so every client folding the log drops the same pin on the same attach.
       if (effortResets(s, lane, b.engine)) delete s.efforts![lane];
+      if (s.effortsAhead) delete s.effortsAhead[lane];
+      dropUnfitEffort(s, lane, b.engine);
       // Started again (with the picked model, once its run ended, or as anything else): the pick is the engine's own now, or moot.
       if (s.nextModels) delete s.nextModels[lane];
       if (s.othersFull && s.engines[lane]?.hostId !== b.engine.hostId) delete s.othersFull[lane];
@@ -1488,11 +1547,18 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       if (b.reason === "released" || b.reason === "removed") {
         delete s.engines[lane];
         if (s.efforts) delete s.efforts[lane];
+        if (s.effortsAhead) delete s.effortsAhead[lane];
         if (s.nextModels) delete s.nextModels[lane];
         // Handed back to Friday Code: nothing of the tool's is open anywhere for this lane any more.
         if (s.terminals) delete s.terminals[lane];
         if (s.othersFull) delete s.othersFull[lane];
       } else if (s.engines[lane]) s.engines[lane] = { ...s.engines[lane]!, online: false, sinceSeq: ev.seq, offlineAt: ev.ts };
+      break;
+    case "engine.efforts":
+      if (s.engines[lane]?.tool) {
+        s.engines[lane] = { ...s.engines[lane]!, effortsByModel: { ...s.engines[lane]!.effortsByModel, ...b.models } };
+        dropUnfitEffort(s, lane, s.engines[lane], s.nextModels?.[lane] ?? s.engines[lane]!.model);
+      }
       break;
     case "account.switched":
       // The lane's tool carries on as another of its host's accounts: the header names the one it is on.
@@ -1524,7 +1590,7 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       break;
     }
     case "agent.diff":
-      s.diffs[lane] = { seq: ev.seq, base: b.base, files: b.files, ...(b.more?.length ? { more: b.more } : {}) };
+      s.diffs[lane] = { seq: ev.seq, base: b.base, files: b.files, ...(b.more?.length ? { more: b.more } : {}), ...(b.rest ? { rest: b.rest } : {}) };
       // A check's result is about the change set it ran on: one that moved since makes it out of date, whoever committed or edited
       // (only Friday's own commit said so; an agent's own git commit or a later edit left "passed" on work it never saw).
       {
@@ -1575,14 +1641,13 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
     }
     // Stop (Arun, 2026-10-20: "stop its task but not like fully be paused from doing any more work"): the turn under way
     // ends and the agent is free again, so what is queued goes next and new work reaches it, with no Resume to find. Unlike
-    // a cancel, nobody's queued messages are thrown away. Its question and a live ask end with the turn they were asked in.
+    // a cancel, nobody's queued messages are thrown away. What it asked goes with the task that was stopped.
     // A log with an old pause in it reads the same way: no agent is left paused with nothing able to wake it.
     case "run.pause":
       setRun("idle");
       (s.stopped ??= {})[lane] = ev.seq;
       if (b.refused !== undefined) (s.refusedStop ??= {})[lane] = { seq: ev.seq, item: b.refused };
-      delete s.openQuestions[lane];
-      if (s.approvals[lane]?.live) delete s.approvals[lane];
+      dropAsks(s, lane);
       break;
     case "run.resume":
       setRun("running");
@@ -1591,15 +1656,15 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       setRun("idle");
       if (lane === MAIN_LANE) s.pendingInstructions = [];
       else s.lanePending[lane] = [];
-      // Cancelling one agent settles that agent's question, not another's. A live ask goes too: the turn it waited in is over.
-      delete s.openQuestions[lane];
-      if (s.approvals[lane]?.live) delete s.approvals[lane];
+      // Cancelling one agent settles what that agent asked, not another's.
+      dropAsks(s, lane);
       break;
     case "run.started":
       setRun("running");
       if (s.stopped?.[lane] !== undefined) delete s.stopped[lane];
       if (s.refusedStop?.[lane]) delete s.refusedStop[lane];
       delete s.asks[lane];
+      if (s.switchAsks) delete s.switchAsks[lane];
       // What started it is being read: out of the queue, as the page has it (client deliveredIn), even where its delivery is a
       // separate event or none came (a log written by hand, a runner cut off between the two).
       if (lane === MAIN_LANE) s.pendingInstructions = s.pendingInstructions.filter((q) => q !== b.causedBy);
@@ -1612,12 +1677,22 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       // What was let through for the task was for this run.
       // Ended waiting on a person too (Fable review, 2026-11-11): the yes that goes on starts a new run, which asks again.
       if (!b.cut && s.taskAllow?.[lane]) delete s.taskAllow[lane];
+      // Asked mid-turn, the tool waiting there and then: with the turn over nothing waits on it (outdated-asks.ts).
+      if (s.approvals[lane]?.live) delete s.approvals[lane];
       if (b.outcome === "done") {
         setRun("idle");
         (s.finished ??= {})[lane] = ev.seq;
       }
       else if (b.outcome === "waiting") setRun("waiting_for_human");
       else setRun("error", b.error);
+      break;
+    // Its ask waits on nobody any more (outdated-asks.ts): only that one, never a newer one that took its place.
+    case "ask.cleared":
+      if (s.approvals[lane]?.seq === b.of) delete s.approvals[lane];
+      if (s.openQuestions[lane]?.seq === b.of) delete s.openQuestions[lane];
+      if (s.asks[lane]?.seq === b.of) delete s.asks[lane];
+      // Nothing left for a person here: the agent is free, not waiting.
+      if (runOf(s, lane).status === "waiting_for_human" && !s.approvals[lane] && !s.openQuestions[lane]) setRun("idle");
       break;
     // From before decision cards were taken out (2026-12-16): kept so old logs still read.
     case "decision.dismissed":
@@ -1648,6 +1723,8 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       break;
     }
     case "agent.question":
+      // The same thing asked again while it is still open is one ask: the first one stands, so nobody is told of it twice.
+      if (sameAsk(s.openQuestions[lane], b)) break;
       // An old log's question has no lane, and was the main agent's: `lane` already says so.
       s.openQuestions[lane] = {
         seq: ev.seq,
@@ -1727,9 +1804,16 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
 
     case "mesh.replied": {
       const a = s.mesh?.asks[b.id];
-      if (a && !a.reply) a.reply = { text: b.text, seq: ev.seq, ...(b.auto ? { auto: true } : {}), ...(b.short ? { short: true } : {}) };
+      // Work cut short, then carried on at a person's word: how it ended after all takes the place of that.
+      if (a && (!a.reply || b.again)) a.reply = { text: b.text, seq: ev.seq, ...(b.auto ? { auto: true } : {}), ...(b.short ? { short: true } : {}), ...(b.person ? { person: true } : {}) };
       break;
     }
+    case "mesh.held":
+      (s.heldTalk ??= {})[b.id] = { id: b.id, lane, seq: ev.seq, ts: ev.ts, why: b.why, until: b.until, text: b.text, ...(b.mesh ? { mesh: b.mesh } : {}), ...(b.peer ? { peer: b.peer } : {}) };
+      break;
+    case "mesh.released":
+      for (const id of b.ids) delete s.heldTalk?.[id];
+      break;
     case "mesh.unwaited": {
       const a = s.mesh?.asks[b.id];
       if (a && a.unwaitedSeq === undefined) a.unwaitedSeq = ev.seq;
@@ -1797,7 +1881,10 @@ export function apply(s: SessionState, ev: SessionEvent): SessionState {
       {
         // Only a coding tool's: Friday's own agents ask with ask_human. Whatever it says next, its last words decide.
         const questions = s.engines[lane] && !b.toolCalls.length && !b.interrupted ? parseAsks(b.text) : [];
-        if (questions.length) s.asks[lane] = { seq: ev.seq, questions };
+        // Said again in its last words what its open question already asks: one ask, not two.
+        const open = s.openQuestions[lane];
+        const repeats = !!open && open.answer === undefined && questions.every((q) => plainAsk(q.question) === plainAsk(open.question));
+        if (questions.length && !repeats) s.asks[lane] = { seq: ev.seq, questions };
         else delete s.asks[lane];
         // A question in prose at the end of a turn is no card of its own (Arun, 2026-12-16: "get rid of the decision cards, not the
         // question cards from the agent"): it is answered in the box like any other reply.

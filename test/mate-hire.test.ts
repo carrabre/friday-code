@@ -25,6 +25,8 @@ test("hired from one sentence: the job is its first message, with the apps it wa
   const team = (await r.json()) as { sid: string; teammates: TeammateView[] };
   const pip = team.teammates[0]!;
   assert.equal(pip.role, job);
+  assert.equal(pip.hired, true, "its first turn is told the sentence is its job (mate-first.ts)");
+  assert.equal(pip.initiative, "offers", "it offers work from its first day");
   assert.deepEqual(pip.apps, { gh1: { level: "read", at: 1 } });
   const said = (await app.store.events(team.sid)).filter((e) => (e.lane ?? "") === pip.lane && e.body.type === "instruction" && e.actor.kind === "human");
   assert.equal(said.length, 1);
@@ -32,5 +34,7 @@ test("hired from one sentence: the job is its first message, with the apps it wa
   // One made without a sentence (Starter crew, a mate's own manage_teammate) gets no first message.
   const r2 = await fetch(`${app.url}/api/teammates`, { method: "POST", headers, body: JSON.stringify({ name: "Kit", tool: "claude", folder: path.join(home, "Kit") }) });
   const kit = ((await r2.json()) as { teammates: TeammateView[] }).teammates.find((m) => m.name === "Kit")!;
+  assert.equal(kit.hired, undefined);
+  assert.equal(kit.initiative, "offers");
   assert.equal((await app.store.events(team.sid)).filter((e) => (e.lane ?? "") === kit.lane && e.body.type === "instruction").length, 0);
 });

@@ -1,3 +1,4 @@
+import { showsWork } from "./did-work.js";
 import { HAND_OVER_HEAD, handOverOf } from "./browser-screen.js";
 import { isCheckIn, saysNoUpdate } from "./teammate-checkins.js";
 import { budgetStops } from "./team-budget.js";
@@ -340,8 +341,6 @@ export function briefLine(b: TeamBrief): string {
  */
 export const LOOP_EXCHANGES = 6;
 export const LOOP_WINDOW_MS = 30 * 60_000;
-/** Friday's own messaging tools: calling them is talking, not working. */
-const TALK = /^(?:mcp__friday__)?(?:message_agent|message_team|ask_agent|reply_to_agent|check_messages|post_update|wait_for_agent|list_agents|read_notes|list_tasks|wake_me_when|assign_task|steer_agent)$/;
 const same = (a: string) => a.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 400);
 export function loopBetween(events: readonly SessionEvent[], a: string, b: string, text: string, now = Date.now()): string | null {
   let exchanged = 0;
@@ -353,8 +352,7 @@ export function loopBetween(events: readonly SessionEvent[], a: string, b: strin
     if (lane !== a && lane !== b) continue;
     const body = e.body;
     // Work done by either since: they aren't only talking.
-    if (body.type === "agent.diff" || body.type === "folder.committed") break;
-    if (body.type === "agent.message" && body.toolCalls.some((c) => !TALK.test(c.name))) break;
+    if (showsWork(e)) break;
     // A person's word to either is a new start.
     if (body.type === "instruction" && e.actor.kind === "human") break;
     if (body.type !== "instruction") continue;
@@ -401,7 +399,7 @@ export function roomNews(events: readonly SessionEvent[], lead: string | null | 
       if (quiet.has(e.seq) || b.cut) continue;
       if (b.outcome !== "done" || (r?.said && (r.person || lane === lead))) news = e.seq;
     }
-    if (NEWS.has(b.type) && !quiet.has(e.seq)) news = e.seq;
+    if (NEWS.has(b.type) && !(b.type === "teammate.switched" && b.quiet) && !quiet.has(e.seq)) news = e.seq;
   }
   return news;
 }

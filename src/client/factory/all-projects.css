@@ -1,0 +1,19 @@
+/* Every project at once (AllProjects.tsx). */
+.fc-every { display: flex; flex-direction: column; gap: 28px; box-sizing: border-box; max-width: 1080px; margin: 0 auto; padding: 28px 24px 40px; }
+.fc-every:has(> :only-child:not(section)) { justify-content: center; }
+.fc-every h2 { margin: 0 0 10px; color: var(--text-muted); font: 500 12px/16px var(--font); }
+.fc-every-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); align-items: start; gap: 10px; }
+.fc-every-one { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 14px; border-radius: var(--r-lg); background: var(--card); box-shadow: 0 0 0 1px var(--border); transition: box-shadow 140ms ease; }
+.fc-every-one:hover { box-shadow: 0 0 0 1px var(--border-strong); }
+/* All of it opens the project; its Start and Pause stand over that. */
+.fc-every-one > button:first-child { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.fc-every-one > button:first-child:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 1px; }
+.fc-every-one > .ui-buttonc { position: relative; }
+.fc-every-text { min-width: 0; pointer-events: none; }
+.fc-every-text :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-every-text b { font: 500 14px/20px var(--font); }
+.fc-every-text small { color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.fc-every-one[data-on] small { color: var(--acc-text); }
+.fc-every-one p { grid-column: 1 / -1; margin: 0; color: var(--text-muted); font-size: 12px; line-height: 18px; pointer-events: none; overflow-wrap: anywhere; }
+.fc-every-one p[role="alert"] { color: var(--red); }
+.fc-every-stale { margin: 0; color: var(--text-muted); text-align: center; }

@@ -168,3 +168,11 @@ test("a turn cut short under its tool, by a restart or a dropped connection, is 
   // A real error still is.
   assert.equal(agentState(session({ run: { status: "error", sinceSeq: 20, error: "Ada's Codex disconnected in the middle of a turn." } as never }), "main", ADA).phase, "failed");
 });
+
+test("a crew mate at its limit, waiting for a yes to go on with a fallback, needs its keeper until it runs again", () => {
+  const ask = { seq: 30, mate: "m1", name: "Nova", from: "claude", to: "codex", until: null, why: "mark", used: 92 } as const;
+  const waits = session({ switchAsks: { main: ask } });
+  assert.equal(agentState(waits, "main", ADA).phase, "needs");
+  assert.equal(agentState(waits, "main", BEA).word, "Waiting on Ada");
+  assert.equal(heldOn(session({ switchAsks: { main: ask }, run: { status: "running", sinceSeq: 31 } }), "main"), null);
+});

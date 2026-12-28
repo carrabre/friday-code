@@ -222,7 +222,9 @@ export class TeamLooks {
  */
 export function backBrief(events: readonly SessionEvent[], lane: string): string {
   const back = events.findLast((e) => e.body.type === "teammate.switched" && e.body.lane === lane);
-  if (back?.body.type !== "teammate.switched" || !back.body.back || !back.body.brief) return "";
+  if (back?.body.type !== "teammate.switched" || !back.body.brief) return "";
   if (events.some((e) => e.seq > back.seq && e.body.type === "run.started" && (e.lane ?? MAIN_LANE) === lane)) return "";
+  // Moved to a fallback with nothing of its own to carry on there: what comes next still starts from what it did before.
+  if (!back.body.back) return `\nYou are on ${ENGINE_NAMES[back.body.to]} now, standing in for ${ENGINE_NAMES[back.body.from]}, whose conversation this one didn't see. This is what you did here before (carry on from it; don't start over):\n${back.body.brief}`;
   return `\nWhile ${ENGINE_NAMES[back.body.from]} stood in for ${ENGINE_NAMES[back.body.to]}, which had run out of usage, this is what you did on it (you are back on ${ENGINE_NAMES[back.body.to]}, whose conversation didn't see it):\n${back.body.brief}`;
 }

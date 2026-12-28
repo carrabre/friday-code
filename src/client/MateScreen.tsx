@@ -10,7 +10,7 @@
  *
  * Desktop only (screen-store.ts screensOn): the web has no such page, and nothing here is drawn there.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ScreenView } from "../browser-screen.js";
 import { browserSteps, liveWords, type ScreenStep } from "../browser-steps.js";
@@ -32,15 +32,18 @@ type ViewEvent = Event & { url?: string; isMainFrame?: boolean; title?: string }
 const path = (sid: string, invite: string) => `/api/sessions/${encodeURIComponent(sid)}/screen?invite=${encodeURIComponent(invite)}`;
 
 /** Each mate's screen as the server holds it, asked every `every` ms while wanted (0: once). */
-function useScreenServer(sid: string, invite: string, every = 0): { lanes: Record<string, ScreenView>; reload: () => void } {
+function useScreenServer(sid: string, invite: string, every = 0): { lanes: Record<string, ScreenView>; fill: boolean; remember: boolean; reload: () => void } {
   const [lanes, setLanes] = useState<Record<string, ScreenView>>({});
+  // Whether this Friday can type a login in for the person, and keep it (browser-logins.ts).
+  const [can, setCan] = useState({ fill: false, remember: false });
   const [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
     let t: ReturnType<typeof setTimeout> | undefined;
     const round = async () => {
       const r = await fetch(path(sid, invite)).catch(() => null);
-      const j = r?.ok ? ((await r.json().catch(() => null)) as { lanes?: Record<string, ScreenView> } | null) : null;
+      const j = r?.ok ? ((await r.json().catch(() => null)) as { lanes?: Record<string, ScreenView>; fill?: boolean; remember?: boolean } | null) : null;
+      if (live && j) setCan((was) => (was.fill === !!j.fill && was.remember === !!j.remember ? was : { fill: !!j.fill, remember: !!j.remember }));
       if (live && j?.lanes) setLanes((was) => (JSON.stringify(was) === JSON.stringify(j.lanes) ? was : j.lanes!));
       if (live && every) t = setTimeout(() => void round(), document.hidden ? every * 4 : every);
     };
@@ -50,12 +53,12 @@ function useScreenServer(sid: string, invite: string, every = 0): { lanes: Recor
       clearTimeout(t);
     };
   }, [sid, invite, every, n]);
-  return { lanes, reload: () => setN((x) => x + 1) };
+  return { lanes, ...can, reload: () => setN((x) => x + 1) };
 }
 
 /** One of the person's buttons on a mate's screen, or a sign-in card's. */
-async function screenAct(sid: string, invite: string, lane: string, act: "pause" | "resume" | "take" | "give" | "signin" | "skip"): Promise<{ ok: true; lanes: Record<string, ScreenView> } | { ok: false; error: string }> {
-  const r = await fetch(path(sid, invite), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lane, act }) }).catch(() => null);
+async function screenAct(sid: string, invite: string, lane: string, act: "pause" | "resume" | "take" | "give" | "signin" | "skip" | "fill", login?: { user: string; password: string; remember: boolean }): Promise<{ ok: true; lanes: Record<string, ScreenView> } | { ok: false; error: string }> {
+  const r = await fetch(path(sid, invite), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lane, act, ...login }) }).catch(() => null);
   if (!r) return { ok: false, error: "Couldn't reach Friday." };
   const j = (await r.json().catch(() => ({}))) as { lanes?: Record<string, ScreenView>; error?: string };
   return r.ok ? { ok: true, lanes: j.lanes ?? {} } : { ok: false, error: j.error ?? "That didn't work." };
@@ -393,13 +396,14 @@ function Steps({ steps, name, lane, paused, yours, waiting }: { steps: ScreenSte
 /**
  * "Sign in to x.com to continue" (or "x.com needs you" for a robot check, a code, a passkey or the bank's own check), under the reply
  * that reached it: Take over gives the person the page on the mate's screen, I'm done there tells the mate they're through; Skip this
- * step tells it to go on without. Never a password or a code typed by the mate. Where there is no screen to take over (the web, the
+ * step tells it to go on without. A plain sign-in can be filled in on the card itself: Friday types it into that site's page
+ * (browser-logins.ts), and remembers it if asked. Never a password or a code typed, or seen, by the mate. Where there is no screen to take over (the web, the
  * phone) the card says to open Friday on the computer.
  */
 export function SignInCard({ sid, invite, lane, host, at }: { sid: string; invite: string; lane: string; host: string; /** When it asked: a later ask of the same site is its own card's. */ at: number }) {
   // Asked once, then again only while it waits on you: a card from long ago asks nothing.
   const [poll, setPoll] = useState(false);
-  const { lanes, reload } = useScreenServer(sid, invite, poll ? 2500 : 0);
+  const { lanes, reload, fill, remember } = useScreenServer(sid, invite, poll ? 2500 : 0);
   const s = lanes[lane]?.signin;
   const mine = s && s.host === host && Math.abs(s.at - at) < 15_000 ? s : null;
   const open = !!mine && (mine.state === "asked" || mine.state === "open");
@@ -414,8 +418,19 @@ export function SignInCard({ sid, invite, lane, host, at }: { sid: string; invit
     reload();
     if (a === "signin") showScreen(sid, lane);
   };
+  const [typing, setTyping] = useState(false);
+  const submit = async (login: { user: string; password: string; remember: boolean }) => {
+    setSaid("");
+    setTyping(true);
+    const r = await screenAct(sid, invite, lane, "fill", login);
+    setTyping(false);
+    if (!r.ok) setSaid(r.error);
+    reload();
+  };
   const letter = (host.replace(/^www\./, "")[0] ?? "?").toUpperCase();
   const here = screensOn();
+  const form = open && here && fill && kind === "signin" && (mine!.state === "asked" || typing || !!mine!.busy);
+  const why = said || (open ? mine?.said : "") || "";
   return (
     <div className="art-embeds">
       <div className="art-embed ms-signin" role="group" aria-label={`Sign in to ${host}`}>
@@ -428,7 +443,17 @@ export function SignInCard({ sid, invite, lane, host, at }: { sid: string; invit
           {mine?.state === "open" ? <span className="art-badge blue">You're in control</span> : open ? <span className="art-badge amber">Needs you</span> : mine?.state === "signed" ? <span className="art-badge green">{kind === "signin" ? "Signed in" : "Done"}</span> : mine?.state === "skipped" ? <span className="emb-sub">Skipped</span> : null}
         </div>
         {open && <p className="ms-signin-body">{mine!.state === "open" ? `The page is yours on ${name}'s screen. ${kind === "signin" ? "Sign in" : "Finish"} there, then press I'm done and ${name} carries on.` : here ? handOverBody(kind, name, !!mine!.parked) : HAND_OVER_PHONE}</p>}
-        {open && here && (
+        {form && (
+          <LoginForm host={host} remember={remember} busy={typing || !!mine!.busy} said={why} onSubmit={(l) => void submit(l)}>
+            <button type="button" className="btn small ghost" onClick={() => void act("skip")}>
+              Skip
+            </button>
+            <button type="button" className="btn small ghost" onClick={() => void act("signin")}>
+              Take over
+            </button>
+          </LoginForm>
+        )}
+        {open && here && !form && (
           <div className="emb-foot">
             <span className="art-sp" />
             {mine!.state === "asked" && (
@@ -446,8 +471,51 @@ export function SignInCard({ sid, invite, lane, host, at }: { sid: string; invit
             </button>
           </div>
         )}
-        {said && <p className="emb-said">{said}</p>}
+        {!form && why && <p className="emb-said">{why}</p>}
       </div>
     </div>
+  );
+}
+
+/** The card's own fields: sent to this computer's Friday, which types them into the site's page. Emptied as they are sent. */
+function LoginForm({ host, remember, busy, said, onSubmit, children }: { host: string; remember: boolean; busy: boolean; said: string; onSubmit: (l: { user: string; password: string; remember: boolean }) => void; children: ReactNode }) {
+  const [user, setUser] = useState("");
+  const [password, setPassword] = useState("");
+  const [keep, setKeep] = useState(false);
+  const id = useId();
+  return (
+    <form
+      className="ms-login"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy || !user.trim() || !password) return;
+        onSubmit({ user: user.trim(), password, remember: remember && keep });
+        setPassword("");
+      }}
+    >
+      <label htmlFor={`${id}u`}>Email or username</label>
+      <input id={`${id}u`} className="input" value={user} disabled={busy} autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={(e) => setUser(e.target.value)} />
+      <label htmlFor={`${id}p`}>Password</label>
+      <input id={`${id}p`} className="input" type="password" value={password} disabled={busy} autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
+      {said && (
+        <p className="ms-login-said" role="alert">
+          {said}
+        </p>
+      )}
+      {remember && (
+        <label className="ms-login-keep">
+          <input type="checkbox" checked={keep} disabled={busy} onChange={(e) => setKeep(e.target.checked)} />
+          Remember it for your crew on {host}
+        </label>
+      )}
+      <div className="emb-foot">
+        <span className="art-sp" />
+        {!busy && children}
+        <button type="submit" className="btn small primary" disabled={busy || !user.trim() || !password}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+      </div>
+    </form>
   );
 }

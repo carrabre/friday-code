@@ -7,6 +7,7 @@ import path from "node:path";
 import { childEnv, childPath } from "./adapters.js";
 import { folderVars } from "./environment.js";
 import { stackFor } from "./stack.js";
+import { spawnApart } from "./apart.js";
 
 /**
  * Running the thing, not just reading it.
@@ -226,7 +227,7 @@ export async function startPreview(cwd: string, script?: string, envBase?: NodeJ
     info.command = `npm run ${chosen}`;
   }
 
-  const child = spawn(npm, ["run", chosen], {
+  const child = spawnApart(npm, ["run", chosen], {
     cwd,
     env: { ...childEnv(envBase), ...folderVars(cwd), PORT: String(port), BROWSER: "none", PATH: childPath() },
     stdio: ["ignore", "pipe", "pipe"],
@@ -339,7 +340,7 @@ async function packageManager(cwd: string): Promise<"npm" | "pnpm" | "yarn"> {
 /** Run a command to the end, keeping its last lines for the panel. null if it had to be stopped. */
 function runToEnd(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, log: string[], ms: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const c = spawn(process.platform === "win32" ? `${cmd}.cmd` : cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true });
+    const c = spawnApart(process.platform === "win32" ? `${cmd}.cmd` : cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true });
     const note = (b: Buffer) => {
       for (const raw of b.toString().split("\n")) {
         const line = stripAnsi(raw);

@@ -1,8 +1,9 @@
 // Rules that stick (src/rules.ts, brain.ts offerRule/putRule/rules; Arun, 2026-11-03).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addedLines, breaches, breachText, draftRule, globMatch, parseDraft, ruleWords, STANDING } from "../src/rules.js";
+import { addedLines, breaches, breachText, changedSinceAsked, draftRule, globMatch, parseDraft, ruleWords, STANDING } from "../src/rules.js";
 import { BrainRegistry } from "../src/brain.js";
+import type { SessionEvent } from "../src/types.js";
 import type { Redis } from "ioredis";
 
 const fakeRedis = () => {
@@ -74,4 +75,29 @@ test("project memory keeps a rule offered once, kept or edited by a person, and 
   await assert.rejects(b.putRule(repo, "shop", { text: "Bad one", check: { how: "lines", pattern: "(" } }, { id: "u", name: "Ada" }), /isn't a regular expression/);
   await b.checkRan(repo, offered!.id, true);
   assert.equal((await b.list(repo)).find((e) => e.id === offered!.id)?.check?.caught, 1, "it says what it caught");
+});
+
+test("a rule is held to what changed since the person last asked, not to what the thread has carried since it began", () => {
+  let seq = 0;
+  const ev = (body: object, kind = "human", lane?: string) => ({ seq: ++seq, at: 0, actor: { id: "u", name: "Ada", kind }, body, ...(lane ? { lane } : {}) }) as unknown as SessionEvent;
+  const ask = (kind = "human", check?: string) => ev({ type: "instruction", text: "x", ...(check ? { check } : {}) }, kind);
+  const [start, end] = [() => ev({ type: "run.started" }), () => ev({ type: "run.ended", outcome: "done" })];
+  const file = (path: string, patch = "+1") => ({ path, status: "added", additions: 1, deletions: 0, patch });
+  const diff = (...files: object[]) => ev({ type: "agent.diff", base: "b", files });
+  const paths = (e: SessionEvent[]) => changedSinceAsked(e, "main").map((f) => f.path);
+  const old = file("e2e/design.spec.ts");
+
+  const events = [ask(), start(), diff(old), end()];
+  assert.deepEqual(paths(events), ["e2e/design.spec.ts"], "the turn that brought it in is told");
+  events.push(ask(), start(), diff(old, file("src/a.ts")), end());
+  assert.deepEqual(paths(events), ["src/a.ts"], "a later one about something else isn't");
+  // Told by Friday and tried again, it is still the same ask.
+  events.push(ask("system", "the rule"), start(), diff(old, file("src/a.ts")), end());
+  assert.deepEqual(paths(events), ["src/a.ts"]);
+  // A word said into a run that is going doesn't let go of what that run did before it.
+  events.push(ask(), start(), diff(old, file("src/a.ts"), file("src/b.ts")), ask(), diff(old, file("src/a.ts"), file("src/b.ts"), file("src/c.ts")));
+  assert.deepEqual(paths(events), ["src/b.ts", "src/c.ts"]);
+  // Changed further, it counts again.
+  events.push(end(), ask(), start(), diff(file("e2e/design.spec.ts", "+2")));
+  assert.deepEqual(paths(events), ["e2e/design.spec.ts"]);
 });

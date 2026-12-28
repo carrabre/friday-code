@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { finishingOrder, roomOrder, type OrderInfo } from "../src/client/agent-order.js";
-import { boardReportText, nudgedRepeats, plainLine, quoteBlock, roomAsks, splitQuote } from "../src/client/team-room.js";
+import { boardReportText, nudgedRepeats, plainLine, quoteBlock, roomAsks, splitQuote, talkFrom } from "../src/client/team-room.js";
 import { keepGoingNote } from "../src/keep-going.js";
 import { project } from "../src/session/projection.js";
 import type { ActorRef, EventBody, SessionEvent } from "../src/types.js";
@@ -105,6 +105,28 @@ test("CREW-12: a board's report reads from the board's record: titles, not ids, 
   const said = boardReportText("## s1: Run the tests and fix what fails (done by Ada's Codex, approved by Rex)\nAll green.", e, 99, (l) => names[l]);
   assert.equal(said, "## Run the tests and fix what fails (done by Kit, approved by Ada)\nAll green.");
   assert.doesNotMatch(plainLine(said), /s1:/);
+});
+
+test("the board's report is from whoever did the work, never from the one reading it", () => {
+  const mesh = (more: object) => ({ id: "m", kind: "reply", ofTask: true, batch: "done", fromLane: "nova", fromName: "The board", toName: "Nova", hop: 1, by: null, ...more });
+  const say = (text: string, more: object = {}): [ActorRef, EventBody, string] => [friday, { type: "instruction", text, interrupt: false, mesh: mesh(more) } as unknown as EventBody, "nova"];
+  const did = (id: string, lane: string, name: string): [ActorRef, EventBody, string] => [tool, { type: "board.finished", id, lane, name, status: "done", report: "Done." } as EventBody, lane];
+  const e = log([
+    [tool, { type: "board.posted", fromLane: "nova", fromName: "Nova", tasks: ["a", "b", "c"].map((id) => ({ id, title: id, detail: "", after: [] })) } as unknown as EventBody, "nova"],
+    did("a", "kit", "Kit"),
+    did("b", "juno", "Juno"),
+    did("c", "nova", "Nova"),
+    say("## a: Build it (done by Kit)\nDone."),
+    say("## a: x (done by Kit)\nDone.\n\n## b: y (done by Juno)\nDone.\n\n## c: z (done by Nova)\nDone."),
+    say("## c: z (done by Nova)\nDone."),
+    // A check of Kit's work handed to the one that posted the board.
+    say("Check it.", { kind: "task", ofTask: undefined, batch: undefined, board: "a", review: true }),
+    // Kit writing to Nova itself.
+    say("Hello.", { kind: "tell", ofTask: undefined, batch: undefined, fromLane: "kit", fromName: "Kit" }),
+  ]);
+  assert.deepEqual(e.slice(4).map((x) => talkFrom(x, e).map((s) => s.lane)), [["kit"], ["kit", "juno"], [], ["kit"], ["kit"]]);
+  // Handed out: from the one whose board it is, as ever.
+  assert.deepEqual(talkFrom({ ...e[7]!, lane: "kit" }, e).map((s) => s.lane), ["nova"]);
 });
 
 test("CREW-16: one-line previews are plain text", () => {

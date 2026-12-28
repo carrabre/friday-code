@@ -118,7 +118,7 @@ export function appsNote(apps: MateApps | undefined, named: (id: string) => stri
   const how = "Read only looks; Draft also prepares things the person sends; Act does it all, still asking before it speaks for them, ships or spends.";
   const more = here.length ? ` Connected on this computer, yours to ask for: ${here.join(", ")}. Any other app the person connects on the Plugins page first; request_app shows them a Connect button.` : " None are connected on this computer: request_app shows the person a Connect button.";
   return given.length
-    ? `Your apps: ${given.join(", ")}. ${how} Keep to the scope given. For an app you don't have, or a higher level, ask with Friday's request_app and end your turn.${more}`
+    ? `Your apps: ${given.join(", ")}. ${how} Keep to the scope given. One that is signed out, or whose tools are missing or ask for a sign-in: call request_app for it, which shows the person a Sign in button, and end your turn. Say it once, never on every run, and never send them to another app's settings for it. For an app you don't have, or a higher level, ask with Friday's request_app and end your turn.${more}`
     : `You have no apps (MCP servers) yet. When you need one (their email, calendar, Slack, GitHub…), ask with Friday's request_app and end your turn.${more}`;
 }
 
@@ -126,13 +126,22 @@ export function appsNote(apps: MateApps | undefined, named: (id: string) => stri
 export const APP_MISSING = "Not connected:";
 
 /** A connection matched to what a mate asked for by name: its own name, its directory entry's name or id, or one that starts so. */
-export function findApp<T extends { id: string; name: string; catalog?: string }>(list: readonly T[], asked: string, catalogName: (catalog: string) => string | undefined): T | undefined {
+export function findApp<T extends { id: string; name: string; catalog?: string; account?: string }>(list: readonly T[], asked: string, catalogName: (catalog: string) => string | undefined): T | undefined {
   const k = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
   const want = k(asked);
   if (!want) return undefined;
-  const names = (c: T) => [c.id, c.name, ...(c.catalog ? [c.catalog, catalogName(c.catalog) ?? ""] : [])].map(k).filter(Boolean);
-  return list.find((c) => names(c).includes(want)) ?? list.find((c) => names(c).some((n) => n.startsWith(want) || want.startsWith(n)));
+  const names = (c: T) => [c.id, c.name, ...(c.account ? [c.account] : []), ...(c.catalog ? [c.catalog, catalogName(c.catalog) ?? ""] : [])].map(k).filter(Boolean);
+  return list.find((c) => names(c).includes(want)) ?? list.find((c) => names(c).some((n) => n.startsWith(want) || want.startsWith(n))) ?? (MAILBOX[want] ? list.find((c) => c.catalog === MAILBOX[want]) : undefined);
 }
+
+/** A provider's own name for what Friday's Email and Calendar apps reach (mailbox/service.ts). */
+export const MAILBOX: Record<string, "email" | "calendar"> = { gmail: "email", googlemail: "email", inbox: "email", mail: "email", googlecalendar: "calendar", gcal: "calendar", icloudcalendar: "calendar", applecalendar: "calendar" };
+
+/** How request_app's answer starts when the app is signed out: the chat card is Sign in, and the work goes on after it. */
+export const APP_SIGNED_OUT = "Signed out:";
+
+/** An app connected here whose sign-in or key no longer works. */
+export const signedOut = (c: { status?: { ok: boolean; kind?: string } }): boolean => !!c.status && !c.status.ok && (c.status.kind === "signin" || c.status.kind === "auth");
 
 /** How request_app's answer starts when the card was shown: the chat card is drawn only for that (client/mate-apps.tsx). */
 export const APP_ASKED = "Shown to the person:";

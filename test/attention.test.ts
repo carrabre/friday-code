@@ -341,3 +341,11 @@ test("a clash while threads are brought together is the agent's, not the dock's;
   s.peersHeld = [{ id: "p1", lane: "cc", fromTitle: "Checkout", fromName: "Maya's Codex", seq: 53 }];
   assert.deepEqual(dockItems(s, ME).map((i) => [i.kind, i.lane, i.seq]), [["peer", "cc", 53]]);
 });
+
+test("what a linked thread puts to the person carries its id and its answers, for its parent's owner only", () => {
+  const s = session({ groupAsks: { e1: { seq: 9, kind: "stuck", title: "Rates", what: "quiet", sid: "t1", why: "asked" }, e2: { seq: 8, kind: "budget", title: "x", what: "80%" } } as SessionState["groupAsks"] });
+  const [stuck, budget] = attentionIn(s, ME);
+  assert.deepEqual([stuck!.kind, stuck!.group, stuck!.about, stuck!.choices?.map((c) => c.value)], ["decision", "e1", "t1", ["decide", "takeover"]]);
+  assert.deepEqual([budget!.group, budget!.choices?.map((c) => c.value)], ["e2", ["raise", "stop"]]);
+  assert.deepEqual(attentionIn(s, "u-maya"), []);
+});

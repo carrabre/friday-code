@@ -36,7 +36,7 @@ html.dark .review-page { --rv-ring: 0 0 0 var(--hair) rgb(255 255 255 / .1), 0 1
 /* ── the queue ── */
 .review-page .rv-split { gap: 20px; }
 .review-page .rv-queue { border: 0; border-radius: var(--r-lg); background: color-mix(in srgb, var(--ink) 1.6%, var(--panel)); box-shadow: var(--rv-ring); }
-html.glass .review-page .rv-queue { background: color-mix(in srgb, var(--card) 55%, transparent); }
+html.glass .review-page .rv-queue { background: var(--panel); }
 .review-page .rv-tools { display: flex; align-items: center; gap: 8px; padding: 8px; border-bottom: 1px solid var(--border); }
 .review-page .rv-search { height: 32px; padding: 0 32px; border: 0; border-radius: var(--r-md); background: var(--card); box-shadow: var(--rv-ring); color: var(--ink); font-size: 13px; line-height: 20px; transition: box-shadow .14s ease; }
 .review-page .rv-search::placeholder { color: var(--text-muted); }

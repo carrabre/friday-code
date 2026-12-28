@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  checkAsk, crewInitiative, dayKey, EMPTY_INPUTS, hashOf, hintDue, initiativeOf, inputsFor, lookDue, mayGoAhead, NEW_STATE, notesToday, NOTES_PER_DAY, OFFERS_HINT_KEY, parseAnswer, plainSay,
+  checkAsk, crewInitiative, crewLines, soonOf, dayKey, EMPTY_INPUTS, hashOf, hintDue, initiativeOf, inputsFor, lookDue, mayGoAhead, NEW_STATE, notesToday, NOTES_PER_DAY, OFFERS_HINT_KEY, parseAnswer, plainSay,
   type InitiativeDeps, type Inputs, type Place, type State,
 } from "../src/mate-initiative.js";
 import { cleanInitiative, LOOK_EVERY_AWAY_MS, LOOK_EVERY_MS, OFFERS_HINT_AFTER_MS } from "../src/mate-initiative-words.js";
@@ -272,6 +272,27 @@ test("offer_work, the mate's own tool: a card in its turn, once, within the dail
   assert.equal(asked.said.length, 0);
 });
 
+test("an offer's card has the mate's own title and sentence; the instruction is kept for Go ahead", async () => {
+  const r = rig({ mate: { initiative: "offers" } });
+  const place: Place = { sid: "team", lane: "l1", shared: false };
+  await r.init.offerWork(r.t, place, { title: "Draft the renewals", text: "Three renewals are due next month.", task: "Draft the three renewal emails and save them as drafts." });
+  const card = r.said.at(-1) as Extract<EventBody, { type: "mate.suggestion" }>;
+  assert.equal(card.title, "Draft the renewals");
+  assert.equal(card.line, "Three renewals are due next month.");
+  assert.match(card.task ?? "", /^Draft the three renewal emails/, "and is on the card, to read before Go ahead");
+  assert.match(String(r.t.suggestions?.at(-1)?.payload.task), /^Draft the three renewal emails/);
+});
+
+test("just hired, it isn't looked at a second time beside its first turn; later it is", async () => {
+  const at = 10 * DAY;
+  const r = rig({ at, mate: { initiative: "offers", created: at - 60_000 }, inputs: CHANGED, answers: [offer()] });
+  assert.deepEqual(await r.init.pass(r.t), { did: "skipped", why: "not due" });
+  assert.equal(r.asked.length, 0);
+  r.clock.now = at + LOOK_EVERY_MS;
+  await r.init.pass(r.t);
+  assert.equal(r.asked.length, 1);
+});
+
 test("the day key follows the person's zone", () => {
   const ts = Date.UTC(2026, 11, 12, 3, 0, 0);
   assert.equal(dayKey(ts, "UTC"), "2026-12-12");
@@ -280,3 +301,23 @@ test("the day key follows the person's zone", () => {
 
 // Keep the type import used: a Suggestion record is what the card answers.
 void (null as unknown as Suggestion);
+
+test("a meeting is new again when it is near, and offered to be got ready for", () => {
+  const now = Date.parse("2026-12-26T09:00:00Z");
+  const on = [{ title: "Board call", start: "2026-12-26T11:00:00Z" }, { title: "Dinner", start: "2026-12-26T19:00:00Z" }, { title: "Holiday", start: "2026-12-26" }, { title: "Over", start: "2026-12-26T08:00:00Z" }];
+  const soon = soonOf(on, now);
+  assert.deepEqual(soon, ["Soon: Board call, at 2026-12-26T11:00:00Z"]);
+  const day = { ...EMPTY_INPUTS, apps: "Calendar (Work): Board call" };
+  assert.notEqual(hashOf(day), hashOf({ ...day, apps: `${soon[0]}\n${day.apps}` }));
+  assert.match(checkAsk({ name: "Ivy", role: "" }, "offers", { ...day, apps: soon[0]! }, now).system, /get them ready/);
+  assert.doesNotMatch(checkAsk({ name: "Ivy", role: "" }, "offers", day, now).system, /get them ready/);
+});
+
+test("the one that leads hears who is stuck, and nobody else in a shared room", () => {
+  const crew = crewLines([{ name: "Rex", failed: "no disk" }, { name: "Mia", asks: "Which invoice?" }, { name: "Bo" }]);
+  assert.equal(crew, "Rex's last turn failed: no disk\nMia waits for their answer: Which invoice?");
+  const i = { ...EMPTY_INPUTS, crew };
+  assert.match(checkAsk({ name: "Ivy", role: "" }, "offers", i, 0).prompt, /which you lead[\s\S]*Rex/);
+  assert.equal(inputsFor(i, true).crew, "");
+  assert.equal(hashOf(EMPTY_INPUTS), "");
+});

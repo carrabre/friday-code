@@ -45,6 +45,11 @@ class FakeNode {
     c.parentNode = null;
     return c;
   }
+  getRootNode(): FakeNode {
+    let x: FakeNode = this;
+    while (x.parentNode) x = x.parentNode;
+    return x;
+  }
   contains(n: FakeNode | null): boolean {
     for (let x = n; x; x = x.parentNode) if (x === this) return true;
     return false;
@@ -232,6 +237,8 @@ g.addEventListener = win.addEventListener.bind(win);
 g.removeEventListener = win.removeEventListener.bind(win);
 g.dispatchEvent = win.dispatchEvent.bind(win);
 g.HTMLIFrameElement = class {};
+// The menus and popovers ask what a node is by these (Radix 1.10, which the open-source copy is built with).
+g.Node = Object.assign(FakeNode, { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 });
 if (!g.navigator) g.navigator = { userAgent: "node" };
 g.ResizeObserver = class {
   private o: { cb: () => void; live: boolean };

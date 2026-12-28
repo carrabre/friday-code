@@ -19,7 +19,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { isRawError, stoppedLine } from "../activity-line.js";
-import { EFFORT_LEVELS, ENGINE_EFFORT_INFO, ENGINE_MODEL_INFO, ENGINE_NAMES, ENGINE_TOOLS, type EngineEffort, type EngineMode, type EngineTool } from "../types.js";
+import type { SessionState } from "../session/projection.js";
+import { ENGINE_EFFORT_INFO, ENGINE_MODEL_INFO, ENGINE_NAMES, ENGINE_TOOLS, type EngineEffort, type EngineMode, type EngineTool } from "../types.js";
+import { useEffortLevels } from "./EngineModelPill.js";
 import { canRoute } from "./RouteWhy.js";
 import { AgentModelPicker } from "./AgentModelPicker.js";
 import { useMachine } from "./local.js";
@@ -347,6 +349,12 @@ const subscribe = (f: () => void) => (subs.add(f), () => void subs.delete(f));
 export const useTeamVersion = () => useSyncExternalStore(subscribe, () => version);
 
 /**
+ * Whose chat this is, for the page around it (SessionView, Workbench): drawn again when the answer changes, and only then. A page
+ * that opened before the team was read found nobody on the lane, showed the room's panel with no pill, and stayed so (2026-12-25).
+ */
+export const useWhoseChat = (sid: string, lane: string) => useSyncExternalStore(subscribe, () => `${mateOn(lane)?.id ?? ""}|${threadLaneOf(sid) ?? ""}`);
+
+/**
  * Whether the team has been read (or the read failed): not the version, which a team chat's runs bump before the team arrives
  * (Arun, 2026-10-28: "really iron out bugs and feature problems and gaps"; a reload while the team loaded turned the sidebar to
  * Code and listed the team's sessions there).
@@ -625,7 +633,7 @@ export function FridayLine({ text, lane, stamp }: { text: string; lane: string; 
 }
 
 /** Session housekeeping the team leaves out of its chat: tools connecting and leaving, lanes made and renamed. */
-let PLUMBING = /^(engine\.(attached|detached|expected)|lane\.(added|renamed|updated)|member\.|session\.(created|updated)|link\.)/;
+let PLUMBING = /^(engine\.(attached|detached|expected)|lane\.(added|renamed|updated)|member\.|session\.(created|updated)|link\.|teammate\.switch(ask|answered)$)/;
 export const plumbing = (type: string) => PLUMBING.test(type);
 
 /** The folders and repos a teammate works in besides its own, from a record of either age (teammates.ts projectsOf). */
@@ -862,7 +870,7 @@ export function modelLabel(tool: MateTool, model?: string): string {
  * the model selector we have for coding and work").
  */
 export function TeammatePicker({ identity, tool, model, effort, onChange, onEffort, runsOn }: { identity: Identity; tool: MateTool; model: string; effort?: EngineEffort | null; onChange: (tool: MateTool, model: string) => void; onEffort?: (e: EngineEffort | null) => void; /** The hosted service: the computer it runs on, whose tools and models it offers ("" for your own). */ runsOn?: string }) {
-  const levels = tool === "friday" ? [] : (EFFORT_LEVELS[tool] ?? []);
+  const levels = useEffortLevels(tool === "friday" ? "" : tool, model, identity) ?? [];
   let own = useOwnModels(identity);
   const { state: machine } = useMachine(identity);
   let here = machine.mode === "local" || machine.mode === "linked";
@@ -899,7 +907,7 @@ export function TeammatePicker({ identity, tool, model, effort, onChange, onEffo
       own={own}
       {...(machineName ? { machineName } : {})}
       // How hard it thinks, for a tool that takes a level: the picker's own Effort column, as on the new-session page.
-      effort={onEffort && levels.length ? { now: effort ?? null, options: levels.map((e) => ({ value: e, label: ENGINE_EFFORT_INFO[e].label, title: ENGINE_EFFORT_INFO[e].blurb })), set: onEffort } : null}
+      effort={onEffort && levels.length ? { now: effort && levels.includes(effort) ? effort : null, options: levels.map((e) => ({ value: e, label: ENGINE_EFFORT_INFO[e].label, title: ENGINE_EFFORT_INFO[e].blurb })), set: onEffort } : null}
     />
   );
 }
@@ -1084,7 +1092,7 @@ function FirstGoal({ t }: { t: Team }) {
 
 /** A teammate's tool ran out of usage and it carries on with another, or is back on its own: a line in its team's chats. */
 export function ToolSwitched({ ev, stamp }: { ev: SessionEvent; stamp: ReactNode }) {
-  if (ev.body.type !== "teammate.switched") return null;
+  if (ev.body.type !== "teammate.switched" || ev.body.quiet) return null;
   const b = ev.body;
   const m = mateOn(b.lane);
   return (
@@ -1108,6 +1116,12 @@ export function ToolSwitched({ ev, stamp }: { ev: SessionEvent; stamp: ReactNode
           // Its sign-in gone, not its usage: the same tool, as another of your accounts (crew-accounts.ts).
           <>
             <EngineMark tool={b.to} size={13} /> <b>{ENGINE_NAMES[b.to]}</b> is signed out, so <b>{b.name}</b> carries on as <b>{b.account ?? "another account"}</b>
+          </>
+        ) : b.used !== undefined ? (
+          // At the percent of its plan the person has it stop at (crew-limits.ts): not out, moved on as they set it.
+          <>
+            <EngineMark tool={b.from} size={13} /> <b>{ENGINE_NAMES[b.from]}</b> is at {b.used}% of its plan, so <b>{b.name}</b> carries on with <EngineMark tool={b.to} size={13} /> <b>{ENGINE_NAMES[b.to]}</b>
+            {b.until ? ` until ${clockUntil(b.until)}` : ""}
           </>
         ) : (
           // The same sentence as Code's hand-on at a limit (limit-words.ts).
@@ -1762,15 +1776,6 @@ export function MateHeaderTitle(p: { lane: string; identity: Identity; notify?: 
   return (
     <Suspense fallback={p.fallback}>
       <MateTitleLazy lane={p.lane} identity={p.identity} {...(p.notify ? { notify: p.notify } : {})} />
-    </Suspense>
-  );
-}
-const MateSwitchAskLazy = lazy(() => import("./TeammatePage.js").then((m) => ({ default: m.MateSwitchAsk })));
-/** A switch to a fallback that waits on you, at the foot of the chat (TeammatePage.tsx MateSwitchAsk). */
-export function MateSwitchCard(p: { identity: Identity; lane: string; sid: string }) {
-  return (
-    <Suspense fallback={null}>
-      <MateSwitchAskLazy {...p} />
     </Suspense>
   );
 }

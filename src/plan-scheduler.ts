@@ -44,6 +44,8 @@ export interface Held extends CrewWork {
   ask: string;
   /** When it was held (ms). */
   at: number;
+  /** How many times it was due and couldn't be started (againHeld). */
+  tries?: number;
 }
 
 /**
@@ -111,4 +113,17 @@ export function mergeHeld(had: Held | null | undefined, next: Held): Held {
   if (!had || had.kind !== "wake" || next.kind !== "wake" || had.ask === next.ask) return next;
   const asks = had.ask.includes(next.ask) ? had.ask : `${had.ask}\n\n${next.ask}`;
   return { ...next, ask: asks.slice(0, 4000), at: Math.min(had.at, next.at), until: Math.max(had.until, next.until) };
+}
+
+/** Tries at starting held work before it is let go, so one that can't start at all isn't tried for good. */
+const HELD_TRIES = 10;
+/**
+ * Held work that couldn't be started, held again for a little while longer each time, with what was held under its key meanwhile; null once it
+ * has been tried enough. Taken off the list before it ran, an error lost it (dropped-work census 2026-12-25, 8).
+ */
+export function againHeld(h: Held, now: number, meanwhile?: Held | null): Held | null {
+  const tries = (h.tries ?? 0) + 1;
+  if (tries >= HELD_TRIES) return meanwhile ?? null;
+  const again = { ...h, tries, until: now + Math.min(60, 2 ** (tries - 1)) * 60_000 };
+  return meanwhile ? { ...mergeHeld(again, meanwhile), tries } : again;
 }

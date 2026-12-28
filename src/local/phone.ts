@@ -107,15 +107,22 @@ export interface PhoneState {
   error?: string;
 }
 
+/** What this Friday does for a phone that an older one didn't, said in its hello so the app knows: `once`, a message sent again with the same key is one message over HTTP too; `begin`, a new thread starts from main and never moves a folder that isn't free (start-plan.ts); `switch`, a crew mate's ask to go on with a fallback is answered from the phone, and its fallbacks changed there; `dismiss`, an ask is put away without an answer. */
+export const PHONE_CAN = ["once", "begin", "switch", "dismiss"];
+
 /** What the phone app calls, by method and path. Everything else is refused before Friday sees it. */
 export const PHONE_ROUTES: [string, RegExp][] = [
   ["GET", /^\/api\/me$/],
   ["GET", /^\/api\/version$/],
+  // An ask dismissed from the list of what needs you (needs-you.ts drop): nothing is sent to its agent.
+  ["POST", /^\/api\/needs-you\/dismiss$/],
   ["GET", /^\/api\/sessions\/mine$/],
   ["POST", /^\/api\/sessions\/mine\/forget$/],
   ["GET", /^\/api\/sessions\/search$/],
   ["POST", /^\/api\/sessions$/],
   ["GET", /^\/api\/sessions\/[\w-]{4,40}\/history$/],
+  // A change set's lines, for its Changes page: the chat is sent names and counts (phone-log.ts phoneFeed). Read only.
+  ["GET", /^\/api\/sessions\/[\w-]{4,40}\/changes$/],
   ["POST", /^\/api\/sessions\/[\w-]{4,40}\/(answer|instruct)$/],
   // A session's work handed on to a crew mate or room from the phone's @ menu ("Hand it on"; crew-carry.ts): the phone offered it,
   // and the computer turned it away, so every "@Kit finish this" failed (found in the 2026-11-21 phone audit).
@@ -166,12 +173,16 @@ export const PHONE_ROUTES: [string, RegExp][] = [
   // The crew from the phone: away, pause, stop all, lift holds, and a room run on its own or stopped (Arun, 2026-10-31: "so i can
   // watch and manage the crew pages too").
   ["POST", /^\/api\/teammates\/(away|stop-all|pause|lift|selfrun)$/],
+  // Always allow on a crew mate's go-ahead: only a rule with one place to name, which can be undone (mate-rules.ts phoneMayAlways).
+  ["POST", /^\/api\/teammates\/always-allow$/],
   // A new crew mate or room from the phone (Arun, 2026-11-17: "amke it easy to make and create agetns and rooms too"): never
   // removed from here, and a mate made here asks before it edits (app.ts).
   ["POST", /^\/api\/teammates(\/rooms)?$/],
   // A crew mate's profile edited from the phone (Arun, 2026-11-17: "edit a crews profile ... like their model"): its name, role,
   // tool, model and folders only (app.ts drops the rest: access, budget, hours, computer, account).
   ["PATCH", /^\/api\/teammates\/(?!rooms$)[\w-]{4,40}$/],
+  // A crew mate's ask to go on with a fallback answered, with another fallback or model when picked (crew-limits.ts).
+  ["POST", /^\/api\/teammates\/(?!rooms\/)[\w-]{4,40}\/switch$/],
   // A file in a session's folder, read only (app.ts: this route only reads), for the phone's file viewer.
   ["GET", /^\/api\/sessions\/[\w-]+\/repo$/],
   // What a session's agents made (documents, pictures), listed and read, for the phone's Work page (app.ts workRoute: reads only).
@@ -788,7 +799,7 @@ export class PhoneAccess {
     if (url.pathname === "/phone/hello" && req.method === "GET") {
       // The relay route too, so a phone paired before the relay was always on learns it without pairing again.
       const relay = device.kind !== "computer" && this.secure ? await this.route() : null;
-      return end(res, 200, { computer: this.o.computer, device: device.id, ...(this.o.version ? { version: this.o.version } : {}), notifies: !!device.push, ...(relay ? { relay } : {}) });
+      return end(res, 200, { computer: this.o.computer, device: device.id, ...(this.o.version ? { version: this.o.version } : {}), notifies: !!device.push, can: PHONE_CAN, ...(relay ? { relay } : {}) });
     }
     // A test notification, asked for in the app's Settings: sealed and sent as a real one is.
     if (url.pathname === "/phone/test" && req.method === "POST" && device.kind !== "computer") {

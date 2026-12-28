@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { phoneLog, phonePage } from "../src/phone-log.js";
+import { phoneFeed, phoneLog, phonePage } from "../src/phone-log.js";
 import type { SessionEvent } from "../src/types.js";
 
 /** What a phone gets of a session's log on joining (phone-log.ts): what its feed draws, the newest of it per lane, cut down. */
@@ -89,4 +89,36 @@ test("Work's artifact calls keep their title and artifact, Friday's check keeps 
   assert.deepEqual(msg!.body.toolCalls.map((c) => JSON.parse(c.arguments)), [{ kind: "table", title: "Launch tracker" }, { artifact: "Launch brief" }]);
   assert.deepEqual(verdict!.body, { type: "proof.verdict", run: 9, root: 9, try: 2, phase: "failed", why: "2 tests fail" });
   assert.equal(back!.body.type, "instruction.withdrawn");
+});
+
+test("what lands while a chat is open is cut down as its first page is", () => {
+  const feed = phoneFeed(true);
+  const call = feed.event(ev(1, { type: "agent.message", text: "", toolCalls: [{ id: "c", name: "Bash", arguments: JSON.stringify({ command: "x".repeat(9000) }) }], reasoning: [{ big: "y" }] } as SessionEvent["body"]));
+  assert.ok(call.body.type === "agent.message" && !("reasoning" in call.body) && call.body.toolCalls[0]!.arguments.length < 2000);
+  const result = feed.event(ev(2, { type: "tool.result", callId: "c", name: "Bash", output: "z".repeat(9000), isError: false }));
+  assert.ok(result.body.type === "tool.result" && result.body.output.length === 400);
+  const file = { path: "a.ts", status: "modified" as const, additions: 1, deletions: 0, patch: "+a" };
+  const diff = ev(3, { type: "agent.diff", base: "b", files: [file] } as SessionEvent["body"]);
+  assert.deepEqual((feed.event(diff).body as any).files[0], { ...file, patch: "", later: 3 });
+  assert.equal((phoneFeed(false).event(diff).body as any).files[0].patch, "+a", "an app from before this still gets the lines");
+  assert.equal((diff.body as any).files[0].patch, "+a", "the log's own event is never changed");
+});
+
+test("the state a phone is sent leaves out what nothing on it reads", () => {
+  const st = { id: "s", title: "T", lastSeq: 3, memory: { a: 1 }, claims: [1], wrote: { x: 1 }, splitThreads: [1], diffs: { main: { seq: 3, base: "b", files: [{ path: "a", status: "added", additions: 1, deletions: 0, patch: "+a" }] } } } as any;
+  const out = phoneFeed(true).state(st, true) as any;
+  assert.deepEqual(Object.keys(out).sort(), ["diffs", "id", "lastSeq", "title"]);
+  assert.equal(out.diffs.main.files[0].patch, "");
+  assert.deepEqual(phoneFeed(true).state(st, false).diffs, {});
+});
+
+test("a held split reaches the phone by its threads' names and what each is for, never their briefs, and its answer after it", () => {
+  const log = [
+    ev(1, { type: "split.proposed", id: "s1", fromLane: "main", fromName: "Claude Code", threads: [{ title: "Rates", task: "x".repeat(4000), does: "Reads the rates" }, { title: "Totals", task: "t", does: "Adds them up", after: ["Rates"], tool: "codex" }], agreements: [] }),
+    ev(2, { type: "split.answered", id: "s1", answer: "start", budget: 5 }),
+  ];
+  const [asked, answered] = phoneLog(log);
+  assert.ok(asked!.body.type === "split.proposed");
+  assert.deepEqual(asked.body.threads.map((t) => [t.title, t.does, t.task, t.after ?? null, t.tool ?? null]), [["Rates", "Reads the rates", "", null, null], ["Totals", "Adds them up", "", ["Rates"], "codex"]]);
+  assert.deepEqual(answered!.body, { type: "split.answered", id: "s1", answer: "start" });
 });

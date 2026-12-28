@@ -23,22 +23,22 @@ export interface WhatsNewNotes {
 }
 
 /** The drawings a bento tile can show (whats-new-bento.tsx); a release with something new to show adds one. */
-export type BentoArt = "tabs" | "checks" | "threadtab" | "git" | "ticket" | "layout" | "review" | "browser" | "move" | "box" | "keep" | "race" | "cards" | "limits" | "night" | "done" | "phone" | "chat" | "ways" | "steps" | "note" | "commit" | "search" | "sealed" | "linked" | "fastchecks" | "prpanel" | "workin" | "composer" | "repos" | "messages" | "away" | "commitpr" | "setup" | "runson" | "placesteps" | "agree" | "usage" | "calm" | "talk" | "ask" | "states" | "quicktabs" | "branch" | "storage" | "reach" | "cleanup" | "accounts" | "wholetabs" | "design" | "models" | "finish" | "sendnow" | "projects";
+export type BentoArt = "tabs" | "checks" | "threadtab" | "git" | "ticket" | "layout" | "review" | "browser" | "move" | "box" | "keep" | "race" | "cards" | "limits" | "night" | "done" | "phone" | "chat" | "ways" | "steps" | "note" | "commit" | "search" | "sealed" | "linked" | "fastchecks" | "prpanel" | "workin" | "composer" | "repos" | "messages" | "away" | "commitpr" | "setup" | "runson" | "placesteps" | "agree" | "usage" | "calm" | "talk" | "ask" | "states" | "quicktabs" | "branch" | "storage" | "reach" | "cleanup" | "accounts" | "wholetabs" | "design" | "models" | "finish" | "sendnow" | "projects" | "factory" | "offers" | "lockscreen" | "lighter" | "efforts";
 
-// 0.4.24: the Design page, the Models page, and turns that finish the work (HQ release-covers/0.4.24).
+// 0.4.25: the Factory, a crew that offers, Lock the screen, a lighter Claude Code (HQ release-covers/0.4.25).
 export const WHATS_NEW: WhatsNewNotes = {
-  version: "0.4.24",
-  title: "Design it. Build it.",
-  summary: "A canvas your coding tools draw on, one page for your models, and turns that finish the work.",
+  version: "0.4.25",
+  title: "Say it. Ship it.",
+  summary: "A software factory in your repo, and a crew that finds what needs doing.",
   bento: {
-    headline: "Design it. Build it.",
-    also: ["Stats for every account", "Finished turns fold to the answer", "More than four linked threads", "A full panel of design controls"],
+    headline: "Say it. Ship it.",
+    also: ["Bring your Bedrock settings file", "Every file in a commit", "Every thread in the sidebar", "Long answers kept whole"],
     tiles: [
-      { art: "design", title: "Design with your coding tools", line: "Ask in the chat or draw by hand, then use it in a thread." },
-      { art: "models", title: "Your models, on one page", line: "Limits, use, keys and local models." },
-      { art: "finish", title: "Turns finish the work", line: "In six coding tools." },
-      { art: "sendnow", title: "Send now means now", line: "Cuts the step short, in every tool." },
-      { art: "projects", title: "A calmer sidebar", line: "By project, two lines a thread." },
+      { art: "factory", title: "Your software factory", line: "Agents plan it, build it, test it and check it." },
+      { art: "offers", title: "A crew that offers", line: "Mail, calendar, Telegram, Discord." },
+      { art: "lockscreen", title: "Lock the screen", line: "Mac, Windows and Linux." },
+      { art: "lighter", title: "Claude Code starts lighter", line: "Measured on ten real fixes." },
+      { art: "efforts", title: "Effort for every model", line: "Each one shows its own levels." },
     ],
   },
 };

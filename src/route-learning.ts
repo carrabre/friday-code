@@ -1,3 +1,4 @@
+import { factoryBrief } from "./factory-words.js";
 import type { Redis } from "ioredis";
 import { BENCH_ASOF, benchFor } from "./model-bench.js";
 
@@ -164,7 +165,10 @@ function judged(events: SessionEvent[], ev: Pick<SessionEvent, "seq" | "lane" | 
   }
   if (b.type === "instruction") {
     // A person, in their own words, saying the last run missed; not a hand-off, a message from another session, or an answer.
-    if (ev.actor.kind !== "human" || b.handoff || b.peer || b.approval || !CORRECTION.test(b.text)) return null;
+    if (ev.actor.kind !== "human" || b.handoff || b.peer || b.approval) return null;
+    // The Factory's own brief says it plainly: sent back, or not. The words of the work it quotes say nothing of the last run.
+    const step = factoryBrief(b.text);
+    if (step ? !step.back : !CORRECTION.test(b.text)) return null;
     const lane = ev.lane ?? MAIN_LANE;
     const prev = events.findLast((e) => e.seq < ev.seq && onLane(e, lane) && (e.body.type === "run.ended" || (e.body.type === "instruction" && e.actor.kind === "human")));
     if (!prev || prev.body.type !== "run.ended" || prev.body.outcome !== "done") return null;

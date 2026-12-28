@@ -24,6 +24,8 @@ import "../quick-start.css";
 export function SessionTalk(p: {
   identity: Identity;
   thread: TalkThread;
+  /** On a mate's page: the talk is with this mate, and what is said goes to it whole. */
+  mate?: string;
   /** The agent here's coding tool, when it is one ("" for Friday's own agent). */
   tool: EngineTool | "";
   /** The folder the agent here works in. */
@@ -103,7 +105,7 @@ export function SessionTalk(p: {
   };
 
   return (
-    <div className="qs tk-session" role="dialog" aria-label="Talk to Friday">
+    <div className="qs tk-session" role="dialog" aria-label={`Talk to ${p.mate ?? "Friday"}`}>
       <Talk
         projects={projects}
         project={p.thread.project ?? ""}
@@ -114,6 +116,7 @@ export function SessionTalk(p: {
         sessions={[]}
         words={talkWords({ projects: projects.map((x) => x.name), ...(p.thread.branch ? { branch: p.thread.branch } : {}), mates: mates.map((m) => m.name), tools: tools.map((t) => ENGINE_NAMES[t]), own: voicePrefs().talkWords })}
         thread={p.thread}
+        {...(p.mate ? { mate: p.mate } : {})}
         onEnd={() => (setMenu(null), p.onEnd())}
         onSend={p.onSend}
         onStart={startOthers}

@@ -6,7 +6,7 @@ import type { Command } from "../session/core.js";
 import { laneName } from "../session/core.js";
 import { runOf, type SessionState } from "../session/projection.js";
 import type { SessionStore } from "../session/store.js";
-import { ENGINE_NAMES, MAIN_LANE, type EngineMode, type EngineTool, type SessionEvent } from "../types.js";
+import { ENGINE_NAMES, MAIN_LANE, type Attachment, type EngineMode, type EngineTool, type SessionEvent } from "../types.js";
 import { planEntries } from "./linear.js";
 import { RACE_PREFIX } from "../client/race-prefix.js";
 
@@ -19,7 +19,8 @@ import { RACE_PREFIX } from "../client/race-prefix.js";
  * thread as a suggestion: nothing runs until the person sends it to the agent, and the side says it is waiting for them.
  */
 
-export type Side = "linear" | "slack";
+/** Linear and Slack have threads of their own, linked one to one. Telegram and Discord are a chat with a crew mate (chat.ts), on the mate's own lane. */
+export type Side = "linear" | "slack" | "telegram" | "discord";
 
 export interface ChannelLink {
   side: Side;
@@ -69,7 +70,7 @@ export type Update =
   /** A helper's run ended; the thread's own goes on. */
   | { kind: "laneEnded"; lane: string; agent: string; outcome: "done" | "waiting" | "error" | "stopped" }
   | { kind: "approval"; lane: string; agent: string; id: string; items: string[]; why?: string }
-  | { kind: "question"; lane: string; agent: string; question: string; options: string[] }
+  | { kind: "question"; lane: string; agent: string; question: string; options: string[]; /** The event that asked: an answer pressed later is tied to it. */ seq?: number }
   | { kind: "pr"; url: string }
   /** Proof (spec 10): a clip of the page working; its GIFs are the session's uploads, read with `file`. */
   | { kind: "clip"; page: string; gif?: string; gifBefore?: string; summary?: string }
@@ -86,6 +87,8 @@ export interface SideAdapter {
   update(link: ChannelLink, u: Update, s: SessionState): Promise<void>;
   /** An approval or a question in a thread that didn't come from any side (Slack's "needs you" DMs, when on). */
   elsewhere?(sid: string, u: Extract<Update, { kind: "approval" | "question" }>, s: SessionState): Promise<void>;
+  /** Every event of every session as it lands, for a side that follows crew mates' lanes rather than threads of its own (chat.ts). */
+  hear?(sid: string, ev: SessionEvent): void;
 }
 
 export interface BridgeDeps {
@@ -126,7 +129,7 @@ const KEY = (prefix: string) => ({
 });
 
 /** A side's name as a session actor's `via`: "Linear, for Arun". */
-const SIDE_NAME: Record<Side, string> = { linear: "Linear", slack: "Slack" };
+export const SIDE_NAME: Record<Side, string> = { linear: "Linear", slack: "Slack", telegram: "Telegram", discord: "Discord" };
 
 /** Steps said at most this often per thread: a coding tool takes several a second, and each side is a person's feed. */
 const STEP_EVERY_MS = 4000;
@@ -355,22 +358,35 @@ export class ChannelBridge {
   }
 
   /** A yes or no to a permission an agent asked for: in a linked thread, or (a "needs you" DM) any thread of the person's. */
-  async approve(sid: string, id: string, approve: boolean, o: { task?: boolean; lane?: string; side?: Side } = {}): Promise<CommandResult> {
+  async approve(sid: string, id: string, approve: boolean, o: { task?: boolean; lane?: string; side?: Side; /** The words that answer a tool's own question. */ answer?: string } = {}): Promise<CommandResult> {
     const link = await this.link(sid);
     const s = await this.d.store.state(sid).catch(() => null);
     const me = await this.d.me();
     if (!s || s.ownerId !== me.id) return { ok: false, error: "That thread isn't yours." };
     const lane = o.lane ?? link?.lane ?? MAIN_LANE;
-    return this.d.handle(sid, { id: me.id, name: me.name, via: SIDE_NAME[link?.side ?? o.side ?? "slack"] }, { type: "approval.answer", id, approve, lane, ...(o.task ? { task: true } : {}) });
+    return this.d.handle(sid, { id: me.id, name: me.name, via: SIDE_NAME[o.side ?? link?.side ?? "slack"] }, { type: "approval.answer", id, approve, lane, ...(o.task ? { task: true } : {}), ...(o.answer ? { answer: o.answer } : {}) });
   }
 
   /** An answer to an agent's question, in any thread of the person's. */
-  async answer(sid: string, text: string, o: { lane?: string; side?: Side } = {}): Promise<CommandResult> {
+  async answer(sid: string, text: string, o: { lane?: string; side?: Side; seq?: number } = {}): Promise<CommandResult> {
     const link = await this.link(sid);
     const s = await this.d.store.state(sid).catch(() => null);
     const me = await this.d.me();
     if (!s || s.ownerId !== me.id) return { ok: false, error: "That thread isn't yours." };
-    return this.d.handle(sid, { id: me.id, name: me.name, via: SIDE_NAME[link?.side ?? o.side ?? "slack"] }, { type: "instruct", text, lane: o.lane ?? link?.lane ?? MAIN_LANE });
+    return this.d.handle(sid, { id: me.id, name: me.name, via: SIDE_NAME[o.side ?? link?.side ?? "slack"] }, { type: "instruct", text, lane: o.lane ?? link?.lane ?? MAIN_LANE, ...(o.seq ? { answers: o.seq } : {}) });
+  }
+
+  /** The person's word to one agent, wherever it works: a crew mate on its own lane, from a chat with it (chat.ts). */
+  async tell(o: { side: Side; sid: string; lane: string; text: string; attachments?: Attachment[]; answers?: number }): Promise<CommandResult> {
+    await this.d.reap?.(o.sid).catch(() => {});
+    const me = await this.d.me();
+    return this.d.handle(o.sid, { id: me.id, name: me.name, via: SIDE_NAME[o.side] }, { type: "instruct", text: o.text, lane: o.lane, ...(o.attachments?.length ? { attachments: o.attachments } : {}), ...(o.answers ? { answers: o.answers } : {}) });
+  }
+
+  /** Stop, said to one agent from a chat with it. */
+  async halt(side: Side, sid: string, lane: string): Promise<CommandResult> {
+    const me = await this.d.me();
+    return this.d.handle(sid, { id: me.id, name: me.name, via: SIDE_NAME[side] }, { type: "run.cancel", lane });
   }
 
   async stop(sid: string): Promise<CommandResult> {
@@ -391,6 +407,7 @@ export class ChannelBridge {
 
   /** Every event of every session: those of a linked thread become updates for its side. */
   hear(sid: string, ev: SessionEvent): void {
+    for (const x of this.sides.values()) x.hear?.(sid, ev);
     if (!WATCHED.has(ev.body.type)) return;
     void this.heard(sid, ev).catch((e) => console.error("[channels]", e));
   }
@@ -404,7 +421,8 @@ export class ChannelBridge {
       const s = await this.d.store.state(sid);
       const lane = ev.lane ?? MAIN_LANE;
       const b = ev.body;
-      const u = b.type === "engine.approval" ? ({ kind: "approval", lane, agent: laneName(s, lane), id: b.id, items: b.items.slice(0, 10), ...(b.why ? { why: b.why } : {}) } as const) : ({ kind: "question", lane, agent: laneName(s, lane), question: b.question, options: (b.options ?? []).slice(0, 8) } as const);
+      if (b.type === "agent.question" && (s.openQuestions[lane]?.seq ?? ev.seq) < ev.seq) return;
+      const u = b.type === "engine.approval" ? ({ kind: "approval", lane, agent: laneName(s, lane), id: b.id, items: b.items.slice(0, 10), ...(b.why ? { why: b.why } : {}) } as const) : ({ kind: "question", lane, agent: laneName(s, lane), question: b.question, options: (b.options ?? []).slice(0, 8), seq: ev.seq } as const);
       for (const x of others) await x.elsewhere!(sid, u, s);
       return;
     }
@@ -468,8 +486,10 @@ export class ChannelBridge {
         out.push({ kind: "step", text: describeCall(step), lane, agent: name(lane) });
       }
     }
+    // Its open question asked again is one ask (projection.ts): said here once.
+    const repeated = b.type === "agent.question" && (s.openQuestions[lane]?.seq ?? ev.seq) < ev.seq;
     if (b.type === "engine.approval") out.push({ kind: "approval", lane, agent: name(lane), id: b.id, items: b.items.slice(0, 10), ...(b.why ? { why: b.why } : {}) });
-    if (b.type === "agent.question") out.push({ kind: "question", lane, agent: name(lane), question: b.question, options: (b.options ?? []).slice(0, 8) });
+    if (b.type === "agent.question" && !repeated) out.push({ kind: "question", lane, agent: name(lane), question: b.question, options: (b.options ?? []).slice(0, 8), seq: ev.seq });
     // Proof (spec 10), as it lands on one of the thread's agents.
     if (b.type === "proof.tests" && ours && b.runs.length) out.push({ kind: "tests", runs: b.runs.map((r) => ({ command: r.command, ok: r.ok, ...(r.passed !== undefined ? { passed: r.passed } : {}), ...(r.failed !== undefined ? { failed: r.failed } : {}), ...(r.failing?.length ? { failing: r.failing } : {}) })) });
     if (b.type === "proof.clip" && ours) out.push({ kind: "clip", page: b.page, ...(b.gif ? { gif: b.gif } : {}), ...(b.gifBefore ? { gifBefore: b.gifBefore } : {}), ...(b.summary ? { summary: b.summary } : {}) });

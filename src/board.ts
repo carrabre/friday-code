@@ -540,4 +540,4 @@ export function applyPrStatus(card: BoardCard, gh: PrStatus): BoardCard {
 }
 
 /** What happens to a lane without its work moving: what the board's time leaves out. */
-const NOT_WORK: ReadonlySet<string> = new Set(["engine.attached", "engine.detached", "engine.expected", "agent.diff", "folder.committed", "folder.switched", "lane.effort", "lane.othersFull", "account.switched", "session.updated"]);
+const NOT_WORK: ReadonlySet<string> = new Set(["engine.attached", "engine.detached", "engine.expected", "agent.diff", "folder.committed", "folder.switched", "lane.effort", "engine.efforts", "lane.othersFull", "account.switched", "session.updated"]);

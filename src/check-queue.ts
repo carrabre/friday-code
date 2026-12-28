@@ -20,6 +20,8 @@ export const overloaded = (): boolean => loadavg()[0]! > cpus().length;
 
 /** What heavySlot asks before a second check starts: nothing until the app turns the gate on (gateOnLoad), so tests run as they did. */
 let gate: () => boolean = () => false;
+/** The same, once the app has turned that on (gateOnLoad). */
+export const loaded = (): boolean => gate();
 export function gateOnLoad(busy: () => boolean = overloaded): void {
   gate = busy;
 }

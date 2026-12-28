@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ConnectionView } from "../runner/connections.js";
-import { APP_ASKED, APP_MISSING, findApp, LEVEL_LABEL, within, type AppLevel, type MateApp, type MateApps } from "../mate-apps.js";
+import { APP_ASKED, APP_MISSING, APP_SIGNED_OUT, findApp, LEVEL_LABEL, within, type AppLevel, type MateApp, type MateApps } from "../mate-apps.js";
 import type { SessionEvent, ToolCall } from "../types.js";
 import { MAIN_LANE } from "../types.js";
 import { api } from "./api.js";
@@ -14,6 +14,8 @@ import { foldersOf, mateOn, refreshTeam, toolName, useTeamNow } from "./Teammate
 import type { TeammateView } from "../teammates.js";
 import { MenuButton, Segmented } from "./ui.js";
 import "./mcp-servers.css";
+import { openOutside } from "./openOutside.js";
+import "./mate-suggest.css";
 import "./mate-apps.css";
 
 /**
@@ -51,7 +53,7 @@ const useConnected = (identity: Identity) => useConnections(identity).list;
 
 const entryOf = (c: Pick<ConnectionView, "catalog">): CatalogEntry | undefined => (c.catalog ? MCP_CATALOG.find((e) => e.id === c.catalog) : undefined);
 /** What the person calls it: its directory entry's name, or the name it was added under. */
-export const appName = (c: Pick<ConnectionView, "catalog" | "name">) => entryOf(c)?.name ?? c.name;
+export const appName = (c: Pick<ConnectionView, "catalog" | "name" | "account">) => `${entryOf(c)?.name ?? c.name}${c.account ? ` (${c.account})` : ""}`;
 const catalogName = (id: string) => MCP_CATALOG.find((e) => e.id === id)?.name;
 
 function Mark({ c, size = 28 }: { c: ConnectionView; size?: number }) {
@@ -102,7 +104,7 @@ export function MateAppsPage({ identity, lane, onDecisions }: { identity: Identi
   // Gone from this computer, or turned off on the MCP servers page, since it was given: said, so it can be taken away.
   const offHere = apps ? Object.keys(apps).filter((id) => !on.some((c) => c.id === id)).map((id) => (connected ?? []).find((c) => c.id === id)).filter((c): c is ConnectionView => !!c) : [];
   const tiles = MCP_CATALOG.filter((e) => !NOT_HERE_YET.has(e.id) && !(connected ?? []).some((c) => c.catalog === e.id));
-  const pick = ["linear", "figma", "google-drive", "notion", "github", "slack", "sentry"].flatMap((id) => tiles.find((e) => e.id === id) ?? []).slice(0, 3);
+  const pick = ["email", "calendar", "linear", "figma", "google-drive", "notion", "github", "slack", "sentry"].flatMap((id) => tiles.find((e) => e.id === id) ?? []).slice(0, 3);
   const row = (c: ConnectionView, a: MateApp | undefined, off?: boolean): ReactNode => {
     const fresh = a?.at && Date.now() - a.at < 10 * 60_000;
     return (
@@ -226,17 +228,17 @@ function ScopeField({ name, start, onDone }: { name: string; start: string; onDo
 
 // ── The card in the chat ────────────────────────────────────────────
 
-type Asked = { id: string; app: string; level: AppLevel; why: string; /** Not connected here when it asked (mate-apps.ts APP_MISSING): the card offers to connect it. */ missing?: true };
+type Asked = { id: string; app: string; level: AppLevel; why: string; /** Not connected here when it asked (mate-apps.ts APP_MISSING): the card offers to connect it. */ missing?: true; /** Its own, signed out (APP_SIGNED_OUT): the card is Sign in. */ out?: true };
 
 /** request_app calls in a reply that were shown to the person (the answer said so: mate-apps.ts APP_ASKED, or APP_MISSING). */
 export function appAsksIn(calls: readonly ToolCall[], output: (id: string) => string | undefined): Asked[] {
   return calls.flatMap((c) => {
     const out = output(c.id);
-    if (!/(^|__)request_app$/.test(c.name) || !(out?.startsWith(APP_ASKED) || out?.startsWith(APP_MISSING))) return [];
+    if (!/(^|__)request_app$/.test(c.name) || !(out?.startsWith(APP_ASKED) || out?.startsWith(APP_MISSING) || out?.startsWith(APP_SIGNED_OUT))) return [];
     try {
       const a = JSON.parse(c.arguments || "{}") as Record<string, unknown>;
       const level = (["read", "draft", "act"] as const).find((l) => l === a.level) ?? "read";
-      return [{ id: c.id, app: String(a.app ?? ""), level, why: typeof a.why === "string" ? a.why : "", ...(out!.startsWith(APP_MISSING) ? { missing: true as const } : {}) }];
+      return [{ id: c.id, app: String(a.app ?? ""), level, why: typeof a.why === "string" ? a.why : "", ...(out!.startsWith(APP_MISSING) ? { missing: true as const } : {}), ...(out!.startsWith(APP_SIGNED_OUT) ? { out: true as const } : {}) }];
     } catch {
       return [];
     }
@@ -264,6 +266,7 @@ export function AppAskCards({ identity, events, lane, calls, output, after, send
           a.app,
           catalogName,
         );
+        if (c && a.out) return <SignInCard key={a.id} identity={identity} m={m} c={c} answered={answered} send={send} reload={conns.reload} />;
         if (c) return <AppAskCard key={a.id} identity={identity} m={m} c={c} ask={a} answered={answered} send={send} />;
         // Not connected here: connect it from the card, the sign-in in place; once it's back the card asks to give it.
         const e = a.missing ? entryFor(MCP_CATALOG, a.app) : undefined;
@@ -291,29 +294,104 @@ function ConnectAskCard({ identity, m, entry, ask, answered, send, conns }: { id
     setBusy(false);
   };
   return (
-    <section className="maa" aria-label={notHere ? `${notHereName(entry)} isn't available` : `Connect ${entry.name} for ${m.name}?`} data-done={answered ? "" : undefined}>
-      <header className="maa-head">
-        <ServiceMark entry={entry} size={13} tile={22} />
-        <b>{answered ? `${entry.name} not connected` : notHere ? `${notHereName(entry)} isn't available in this edition yet` : `${m.name} needs ${entry.name}`}</b>
-        {!answered && !notHere && <span className="maa-where">Not connected</span>}
-      </header>
+    <section className={`sg-row${answered ? " is-dismissed" : ""}`} aria-label={notHere ? `${notHereName(entry)} isn't available` : `Connect ${entry.name} for ${m.name}?`} data-done={answered ? "" : undefined}>
+      <ServiceMark entry={entry} size={17} tile={32} />
+      <span className="sg-text">
+        <span className="sg-name">{answered ? `${entry.name} not connected` : notHere ? `${notHereName(entry)} isn't available in this edition yet` : `Connect ${entry.name}`}</span>
+        {ask.why && !answered && (
+          <span className="sg-line" title={ask.why}>
+            {ask.why}
+          </span>
+        )}
+      </span>
       {!answered && (
-        <>
-          {ask.why && <p className="maa-why maa-why-last">{ask.why}</p>}
-          <footer className="maa-foot">
-            <span>{notHere ? `${m.name} carries on without it.` : `Connect it, then choose how far ${m.name} may go.`}</span>
-            <button type="button" className={notHere ? "maa-btn primary" : "maa-btn"} disabled={busy} onClick={() => void no()}>
-              {notHere ? "OK" : "Not now"}
+        <span className="sg-acts">
+          <button type="button" className={`btn small ${notHere ? "primary" : "ghost"}`} disabled={busy} onClick={() => void no()}>
+            {notHere ? "OK" : "Not now"}
+          </button>
+          {!notHere && (
+            <button type="button" className="btn small primary" disabled={busy} onClick={() => setOpen(true)}>
+              Connect
             </button>
-            {!notHere && (
-              <button type="button" className="maa-btn primary" disabled={busy} onClick={() => setOpen(true)}>
-                Connect {entry.name}
-              </button>
-            )}
-          </footer>
-        </>
+          )}
+        </span>
       )}
       {open && <ServiceSheet identity={identity} entry={entry} servers={conns.list ?? []} builtIn={!!entry.needsClient && conns.builtIn.includes(entry.needsClient)} onClose={() => setOpen(false)} onChanged={conns.reload} />}
+    </section>
+  );
+}
+
+/**
+ * An app of its own that is signed out (mate-apps-server.ts requestApp): Sign in opens the provider's page, and once it's back the
+ * mate is told to carry on, so the work it stopped at goes on (Arun, 2026-12-26). One connected with a key opens its sheet instead.
+ */
+function SignInCard({ identity, m, c, answered, send, reload }: { identity: Identity; m: TeammateView; c: ConnectionView; answered: boolean; send: (text: string) => Promise<unknown>; reload: () => Promise<ConnectionView[]> }) {
+  const entry = entryOf(c);
+  const name = appName(c);
+  const [since, setSince] = useState(0);
+  const [sheet, setSheet] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const on = !!c.status?.ok;
+  const say = async (text: string) => {
+    setBusy(true);
+    await send(text).catch((e: Error) => setErr(e.message));
+    setBusy(false);
+  };
+  const back = `${name} is signed in again. Carry on with what you were doing.`;
+  // Its page is open in the browser: looked at until it is back, for five minutes, then the button is there again.
+  useEffect(() => {
+    if (!since || answered) return;
+    // One look at a time, and nothing after it is over: two that overlapped would each tell the mate to carry on.
+    let over = false;
+    let t: ReturnType<typeof setTimeout>;
+    const look = async () => {
+      const now = (await reload().catch(() => [])).find((x) => x.id === c.id);
+      if (over) return;
+      const fresh = now?.status && now.status.at >= since ? now.status : null;
+      if (fresh?.ok) return (setSince(0), void say(back));
+      if (fresh) return (setSince(0), setErr(fresh.error ?? "It didn't answer after signing in."));
+      if (Date.now() - since > 5 * 60_000) return (setSince(0), setErr("The sign-in didn't come back. Start it again."));
+      t = setTimeout(look, 2000);
+    };
+    t = setTimeout(look, 2000);
+    return () => ((over = true), clearTimeout(t));
+  }, [since, answered]); // eslint-disable-line react-hooks/exhaustive-deps
+  const signIn = async () => {
+    setErr("");
+    if (!c.signedIn || !c.url) return setSheet(true);
+    setBusy(true);
+    const at = Date.now();
+    try {
+      const r = await hostApi<{ authorizeUrl: string }>(identity, "/api/runner/connections.signin", { method: "POST", body: JSON.stringify({ url: c.url, name: c.name, id: c.id, ...(c.catalog ? { catalog: c.catalog } : {}) }) });
+      void openOutside(r.authorizeUrl);
+      setSince(at);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className={`sg-row${answered && !on ? " is-dismissed" : ""}`} aria-label={`Sign in to ${name}`} data-done={answered ? "" : undefined}>
+      <Mark c={c} size={32} />
+      <span className="sg-text">
+        <span className="sg-name">{on ? `${name} is signed in` : answered ? `${name} is signed out` : `Sign in to ${name}`}</span>
+        {!answered && <span className="sg-line">{err || (since ? "Finish signing in, in your browser" : on ? `${m.name} can carry on` : `Its sign-in ran out. ${m.name} carries on once you're in`)}</span>}
+      </span>
+      {!answered && (
+        <span className="sg-acts">
+          {!on && (
+            <button type="button" className="btn small ghost" disabled={busy} onClick={() => void say(`Not now: leave ${name} signed out. Carry on without it.`)}>
+              Not now
+            </button>
+          )}
+          <button type="button" className="btn small primary" disabled={busy || (!!since && !on)} onClick={() => void (on ? say(back) : signIn())}>
+            {on ? "Carry on" : since ? "Waiting…" : "Sign in"}
+          </button>
+        </span>
+      )}
+      {sheet && entry && <ServiceSheet identity={identity} entry={entry} servers={[c]} builtIn={false} onClose={() => setSheet(false)} onChanged={reload} />}
     </section>
   );
 }

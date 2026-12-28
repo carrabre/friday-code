@@ -11,15 +11,17 @@ import { taskAllowApplies } from "../../session/projection.js";
 import { Ctx, Ev } from "./fold.js";
 import { Notice } from "./notices.js";
 import { riskOf, runKey } from "./diff-card.js";
+import { outgoingAsk } from "./outgoing-ask.js";
 import { AskEscOff } from "./ask-esc.js";
 import { WaitedFor, restatesKind, useAskKeys } from "./permissions.js";
 
 // A crew mate's go-ahead card, its Expired state and the line after Always allow: a chunk of their own, drawn only where a crew mate
 // asks (permissions.tsx loads it), so a session link doesn't wait on the rule words (test/client-bundle.test.ts).
-export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, answer }: { ev: Ev<"engine.approval">; ctx: Ctx; who: string; waiting: boolean; may: boolean; hostWait: string | null; busy: boolean; answer: (approve: boolean, task?: boolean) => Promise<void> }) {
+export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, answer, place }: { /** What a yes to using the screen covers (screen-place.tsx). */ place?: React.ReactNode; ev: Ev<"engine.approval">; ctx: Ctx; who: string; waiting: boolean; may: boolean; hostWait: string | null; busy: boolean; answer: (approve: boolean, task?: boolean) => Promise<void> }) {
   const b = ev.body;
   const lane = ev.lane ?? MAIN_LANE;
-  const words = b.scope === "commands" ? plainRisk(b.items) : { does: b.live ? "go on with what it's doing" : "change files and run commands for this turn", risk: b.live ? "" : `${b.tool ? ENGINE_NAMES[b.tool] : "Its coding tool"} can't ask about one thing at a time, so a yes lets it try the whole turn again with permission.`, careful: true, named: false };
+  const out = outgoingAsk(b);
+  const words = out ? { does: out.does, risk: "", careful: true, named: false } : b.scope === "commands" ? plainRisk(b.items) : { does: b.live ? "go on with what it's doing" : "change files and run commands for this turn", risk: b.live ? "" : `${b.tool ? ENGINE_NAMES[b.tool] : "Its coding tool"} can't ask about one thing at a time, so a yes lets it try the whole turn again with permission.`, careful: true, named: false };
   // A go-ahead (guardrails.ts) says its own reason in plain words ("Publishes a release."): said, unless the command is one these
   // words name better. A tool's own reason only when it says more than the kind does.
   const guardWhy = b.guard && b.why ? b.why.replace(/^[^:]+:\s*/, "") : "";
@@ -30,7 +32,7 @@ export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, ans
   // A go-ahead (guardrails.ts) has its risk as the chip in plain graded words (mate-rules.ts riskOf: "Can't be undone", "Spends
   // money", "Sends to someone outside your company"), red where it can't be taken back.
   const facts = { guard: b.guard ?? "", items: b.items, target: b.target };
-  const risk = b.guard ? graded(facts) : b.scope === "commands" ? riskOf(b.items) : null;
+  const risk = out ? out.chip : b.guard ? graded(facts) : b.scope === "commands" ? riskOf(b.items) : null;
   // Whose answer counts: in a room with several people, only whoever asked for the work (spec 28); the rest see the card read-only.
   const requester = ctx.state.options.team && Object.keys(ctx.state.members).length > 1 ? requesterOf(ctx.events, lane) : null;
   const blocked = !!requester && requester.id !== ctx.me.id;
@@ -40,7 +42,7 @@ export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, ans
   const escOff = useContext(AskEscOff);
   keys.current = { yes: () => void answer(true), no: () => void answer(false) };
   // Always allow saves the rule the card names, scoped in words, and answers this one yes (server: /api/teammates/always-allow).
-  const rule = b.guard && ctx.me.role === "owner" ? ruleFor(facts) : null;
+  const rule = b.guard && !b.hostsOwn && ctx.me.role === "owner" ? ruleFor(facts) : null;
   const [saving, setSaving] = useState(false);
   const alwaysAllow = async () => {
     if (saving || !ctx.identity) return;
@@ -79,13 +81,15 @@ export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, ans
         )}
       </div>
       {(words.risk || why) && <p className="mp-risk">{b.guard && !words.named ? why : [words.risk, why].filter(Boolean).join(" ")}</p>}
-      {b.items.length > 0 && (
+      {out && <pre className="ask-out" tabIndex={0}>{out.text}</pre>}
+      {!out && b.items.length > 0 && (
         <div className="mp-cmds">
           {b.items.map((i) => (
             <code key={i}>{i}</code>
           ))}
         </div>
       )}
+      {waiting && mayAnswer && !hostWait && place}
       {waiting &&
         (mayAnswer && !hostWait ? (
           <div className="mp-acts">
@@ -97,6 +101,12 @@ export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, ans
             <button type="button" className="mp-btn quiet" disabled={busy} title="Don't do it" aria-keyshortcuts="Escape D" onClick={() => void answer(false)}>
               Deny<kbd aria-hidden="true">Esc</kbd>
             </button>
+            {/* Not needed any more: off, with nothing said to it and no no counted (outdated-asks.ts). Never one its tool stands still on. */}
+            {!b.live && (
+              <button type="button" className="mp-btn quiet" disabled={busy} title={`It's no longer needed. Nothing is sent to ${who}`} onClick={() => void ctx.send({ type: "ask.dismiss", lane, seq: ev.seq })}>
+                Dismiss
+              </button>
+            )}
             {/* A rule, scoped in words (mate-rules.ts): never offered for money, keys, deleting, a merge or anything with no one place to name. */}
             {rule && (
               <button type="button" className="mp-btn" disabled={busy || saving} title={`From now on ${who} may ${doesWords(rule)} without asking. Take it back from ${who}'s page, under Rules.`} onClick={() => void alwaysAllow()}>
@@ -126,8 +136,9 @@ export function MatePermission({ ev, ctx, who, waiting, may, hostWait, busy, ans
  */
 export function ExpiredCard({ ev, expired, ctx, who }: { ev: Ev<"engine.approval">; expired: Ev<"goahead.expired">; ctx: Ctx; who: string }) {
   const b = ev.body;
-  const words = b.scope === "commands" ? plainRisk(b.items) : { does: "go on", risk: "", careful: true, named: false };
-  const risk = b.guard ? graded({ guard: b.guard, items: b.items, target: b.target }) : null;
+  const out = outgoingAsk(b);
+  const words = out ? { does: out.does, risk: "", careful: true, named: false } : b.scope === "commands" ? plainRisk(b.items) : { does: "go on", risk: "", careful: true, named: false };
+  const risk = out ? out.chip : b.guard ? graded({ guard: b.guard, items: b.items, target: b.target }) : null;
   const again = ctx.events.some((e) => e.body.type === "goahead.reasked" && e.body.id === b.id);
   const [busy, setBusy] = useState(false);
   const ask = () => {
@@ -147,7 +158,8 @@ export function ExpiredCard({ ev, expired, ctx, who }: { ev: Ev<"engine.approval
         <span className="apv-risk">Expired</span>
       </div>
       {risk && <p className="mp-risk">{b.guard && b.why ? b.why.replace(/^[^:]+:\s*/, "") : risk.label}</p>}
-      {b.items.length > 0 && (
+      {out && <pre className="ask-out" tabIndex={0}>{out.text}</pre>}
+      {!out && b.items.length > 0 && (
         <div className="mp-cmds">
           {b.items.map((i) => (
             <code key={i}>{i}</code>

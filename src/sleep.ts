@@ -1,5 +1,6 @@
 import type { MeshResult } from "./agent-mesh.js";
 import { finishedState, type Group, groupOf, isReport, lastSaid, REPORT_MAX } from "./groups.js";
+import { LEAVE_STOPPED } from "./held-messages.js";
 import { linkedRows, pickRow, rowLine, type ThreadRow } from "./linked-threads.js";
 import { capBack } from "./orchestration.js";
 import { meshOf } from "./session/projection.js";
@@ -73,7 +74,7 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 export interface SleepDeps {
   store: Pick<SessionStore, "state" | "events" | "append" | "exists">;
   /** AgentMesh.fireWake: once for each wake, `text` said as it is, and `next` written with it in one step. */
-  fire(sid: string, id: string, why: string, o: { text: string; next?: EventBody }): Promise<boolean>;
+  fire(sid: string, id: string, why: string, o: { text: string; next?: EventBody; quiet?: boolean }): Promise<boolean>;
   /** The turn of the agent on `lane`, or the thread `sid`, has ended, or a board task landed: whoever waits on it is woken (AgentMesh). */
   turnOver(sid: string, lane: string): Promise<void>;
   threadOver(sid: string): Promise<void>;
@@ -173,7 +174,9 @@ export class Sleeps {
     const next: EventBody | undefined = going.length
       ? { type: "wake.set", id: this.d.id(), on: { ...w.on, threads: { ...w.on.threads, told: { ...w.on.threads.told, ...Object.fromEntries(rows.flatMap((r) => (r.ended && r.end !== undefined ? [[r.id, r.end]] : []))) } } }, then: w.then, wait: true }
       : undefined;
-    if (!(await this.d.fire(sid, w.id, head.replace(/:$/, "."), { text, ...(next ? { next } : {}) }))) return false;
+    // A person stopped every one of them: kept for when this agent next runs, which it doesn't for this.
+    const quiet = say.length > 0 && say.every((r) => r.stopped);
+    if (!(await this.d.fire(sid, w.id, head.replace(/:$/, "."), { text: quiet ? `${text}\n\n${LEAVE_STOPPED}` : text, ...(next ? { next } : {}), ...(quiet ? { quiet } : {}) }))) return false;
     this.knows(sid, w.lane, say);
     return true;
   }

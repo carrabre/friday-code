@@ -20,6 +20,8 @@ import path from "node:path";
 export interface Blobs {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
   get(key: string): Promise<Buffer | null>;
+  /** One file gone, for good. Nothing said when it wasn't there. */
+  remove(key: string): Promise<void>;
   /** Everything under this key prefix gone (a deleted session's files). Disk only: S3 objects are left to its lifecycle rules. */
   removeAll?(prefix: string): Promise<void>;
   readonly kind: "disk" | "s3";
@@ -46,6 +48,10 @@ class DiskBlobs implements Blobs {
 
   async get(key: string): Promise<Buffer | null> {
     return readFile(this.path(key)).catch(() => null);
+  }
+
+  async remove(key: string): Promise<void> {
+    await rm(this.path(key), { force: true });
   }
 
   async removeAll(prefix: string): Promise<void> {
@@ -78,7 +84,7 @@ class S3Blobs implements Blobs {
     this.base = `${u.protocol}//${u.host}`;
   }
 
-  private async send(method: "PUT" | "GET", key: string, body?: Buffer, contentType?: string): Promise<Response> {
+  private async send(method: "PUT" | "GET" | "DELETE", key: string, body?: Buffer, contentType?: string): Promise<Response> {
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
     const date = amzDate.slice(0, 8);
@@ -123,6 +129,11 @@ class S3Blobs implements Blobs {
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`Reading the file failed (${res.status})`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  async remove(key: string): Promise<void> {
+    const res = await this.send("DELETE", key);
+    if (!res.ok && res.status !== 404) throw new Error(`Deleting the file failed (${res.status})`);
   }
 }
 

@@ -168,6 +168,11 @@ html[data-band="page"] .set-page { --set-top: 16px; }
 .set-page .mb-acp { min-width: 0; }
 .set-dialog-body { padding: 0 !important; height: auto !important; overflow: visible !important; }
 
+/* Claude Code settings file (claude-settings.tsx): a path, then its buttons on the right. */
+.set-file-form { display: flex; flex-direction: column; gap: 12px; }
+.set-file-form .set-row-sub { margin: -4px 0 0; }
+.set-file-acts { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* Selects in rows keep a steady width. */
 .set-page .set-row-ctl .set-select-review, .set-page .set-row-ctl .set-select-backdrop, .set-page .set-row-ctl .voice-select { min-width: 180px; }
 

@@ -532,11 +532,21 @@ export const EventItem = memo(function EventItem({ ev, ctx }: { ev: SessionEvent
       );
     case "run.quiet":
       return <QuietLine ev={ev as Ev<"run.quiet">} ctx={ctx} />;
+    // An ask taken off with nothing sent to its agent (outdated-asks.ts): why, in one quiet line.
+    case "ask.cleared": {
+      const was = ctx.events.find((e) => e.seq === b.of)?.body;
+      const cmd = was?.type === "engine.approval" && was.scope === "commands" ? was.items[0] : undefined;
+      return (
+        <Notice ev={ev} icon={CheckIcon}>
+          {b.dismissed ? <>{ev.actor.id === ctx.me.id ? "You" : ev.actor.name} dismissed {cmd ? <code>{cmd.slice(0, 120)}</code> : `what ${agentNameFor(state, ev.lane ?? MAIN_LANE)} asked`}</> : `No longer needed: ${b.why}`}
+        </Notice>
+      );
+    }
     case "guard.refused":
       // A step the go-ahead list refuses outright (the floor: a disk wiped, the web piped into a shell): one quiet line where it
       // happened, and kept in the thread card's Go-aheads.
       return (
-        <Notice ev={ev} icon={PauseIcon} tone="warn">
+        <Notice ev={ev} icon={PauseIcon}>
           {(ev as Ev<"guard.refused">).body.why} Refused <code>{(ev as Ev<"guard.refused">).body.item.slice(0, 120)}</code>.
         </Notice>
       );

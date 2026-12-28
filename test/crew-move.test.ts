@@ -12,7 +12,7 @@ import test from "node:test";
 import RedisMock from "ioredis-mock";
 import type { Redis } from "ioredis";
 import { CrewHomeKeeper, type MoveJob } from "../src/crew-home.js";
-import { crewKeys, isCrewKey, mapPath, movePlan, nextHome, packSnapshot, remapRows, runsHere, unpackSnapshot, type CrewHome, type DumpRow, type HostCheck, type MoveSummary } from "../src/crew-move.js";
+import { FILES_MAX, crewKeys, holdsHome, isCrewKey, mapPath, movePlan, nextHome, packFolder, packSnapshot, remapRows, runsHere, unpackFiles, unpackSnapshot, type CrewHome, type DumpRow, type HostCheck, type MoveSummary } from "../src/crew-move.js";
 import { TeammateStore, type Room, type Teammate } from "../src/teammates.js";
 import type { HostView } from "../src/local/hosts.js";
 
@@ -364,4 +364,19 @@ test("a snapshot packs and unpacks, and something that isn't one is refused", ()
   assert.throws(() => unpackSnapshot(Buffer.from(JSON.stringify({ friday: "crew" }))), /isn't a crew/);
   assert.throws(() => unpackSnapshot(packSnapshot({ ...s, version: 99 })), /newer Friday/);
   void crewKeys;
+});
+
+test("what goes in a mate's folder: its own build folder, never a project's, keys, or a whole home folder; a read-only file comes back in", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "fb-pack-"));
+  const put = async (p: string, mode?: number) => (await mkdir(path.dirname(path.join(root, p)), { recursive: true }), await writeFile(path.join(root, p), p, { mode }));
+  for (const p of ["Nova/build/report.pdf", "Nova/app/package.json", "Nova/app/dist/x.js", "Nova/node_modules/a.js", "Nova/.ssh/id_ed25519", "Nova/.codex/auth.json", "Nova/.git/HEAD"]) await put(p);
+  await put("Nova/locked.md", 0o444);
+  const budget = { left: FILES_MAX, skipped: [] as string[], count: 0 };
+  const got = await packFolder(path.join(root, "Nova"), { root: "home", base: root }, budget);
+  assert.deepEqual(got.map((f) => f.path).sort(), ["Nova/app/package.json", "Nova/build/report.pdf", "Nova/locked.md"]);
+  assert.deepEqual(budget.skipped.map((x) => path.relative(root, x.replace(/ \(.*/, "")).split(path.sep).join("/")).sort(), ["Nova/.codex/auth.json", "Nova/.git", "Nova/.ssh", "Nova/app/dist"], "each said");
+  assert.equal(await unpackFiles(got, { home: root, data: root }), 3);
+  assert.ok((FILES_MAX * 4) / 3 < 400e6, "fits in one string with the logs");
+  for (const [f, no] of [["/Users/a", true], ["/Users", true], ["/", true], ["/Users/a/Nova", false], ["/Users/ab", false], ["", false]] as const) assert.equal(holdsHome(f, "/Users/a/"), no, f);
+  assert.equal(holdsHome("c:/users/A", "C:\\Users\\a"), true);
 });

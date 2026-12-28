@@ -1,6 +1,9 @@
 import { ownPlan, taskOwner } from "./own-plan.js";
 import { limitHit } from "./limit-reset.js";
+import { localEdition } from "./local-edition.js";
 import { laneOwnModel } from "./model-lane.js";
+import { isOwnModel } from "./own-model-id.js";
+import { heldByPerson, stoppedByPerson } from "./held.js";
 import { limitedLanes, outOfUsageAnywhere, stillLimited } from "./limited.js";
 import { laneName } from "./session/core.js";
 import { driverOf, laneOf, runOf, type SessionState } from "./session/projection.js";
@@ -42,8 +45,12 @@ export function limitTargets(state: SessionState, events: SessionEvent[], lane: 
   const out: { id: string; why: string; score: number }[] = [];
   for (const id of [MAIN_LANE, ...state.lanes.map((l) => l.id)]) {
     if (id === lane) continue;
+    // A crew's main lane is its room, nobody's agent (teammates.ts): work put there waits for good (census 2026-12-25, 3).
+    if (id === MAIN_LANE && state.options.team) continue;
     const def = laneOf(state, id);
     if (def?.control.kind === "standing") continue;
+    // Stopped or put on hold by a person: nothing Friday does by itself starts it.
+    if (stoppedByPerson(events, id) || heldByPerson(events, id)) continue;
     const t = def?.trigger;
     if (t?.kind === "lane-finished" && (!t.laneId || t.laneId === lane)) continue;
     const e = state.engines[id];
@@ -53,6 +60,8 @@ export function limitTargets(state: SessionState, events: SessionEvent[], lane: 
       if (ownPlan(e) && e.hostId !== owner) continue;
       if (!anyFolder && !(rootOf(e) === rootOf(from) || (!!e.repo && e.repo === from.repo))) continue;
     } else if (!liveMachine(state, id)) continue;
+    // The open-source edition has no Friday Code of its own: a lane with no tool is somebody only on one of the person's own models.
+    else if (localEdition() && !laneOwnModel(state, id) && !(id === MAIN_LANE && isOwnModel(state.options.model))) continue;
     if (limited.has(id) || (e?.tool && outOfUsageAnywhere(e, now))) continue;
     const busy = runOf(state, id).status !== "idle";
     const score = (busy ? 0 : 4) + (e?.tool ? 2 : 1);

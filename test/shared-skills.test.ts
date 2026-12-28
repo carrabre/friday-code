@@ -84,3 +84,37 @@ test("another coding tool's own built-in skills are left out of the note, the pe
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("a plugin's many skills go by name alone, while the person's own and the project's keep what each is for", async () => {
+  // 2026-12-26: one marketing plugin's 49 descriptions were half of what Codex was handed with every thread.
+  const home = await mkdtemp(path.join(tmpdir(), "friday-skills-home-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "friday-skills-repo-"));
+  try {
+    const plugins = path.join(home, ".claude", "plugins");
+    const plugin = (name: string) => path.join(plugins, "cache", "mk", name, "1.0.0");
+    const names = ["a", "b", "c", "d", "e", "f", "g"];
+    for (const n of names) {
+      await skill(path.join(plugin("big"), "skills"), `big-${n}`, `name: big-${n}\ndescription: Bundled ${n}.`);
+      await skill(path.join(home, ".claude", "skills"), `own-${n}`, `name: own-${n}\ndescription: Own ${n}.`);
+      // In a folder of the repository's that is itself called plugins.
+      await skill(path.join(cwd, "plugins", ".claude", "skills"), `repo-${n}`, `name: repo-${n}\ndescription: Repo ${n}.`);
+    }
+    await skill(path.join(plugin("small"), "skills"), "little", "name: little\ndescription: One of few.");
+    await writeFile(
+      path.join(plugins, "installed_plugins.json"),
+      JSON.stringify({ version: 2, plugins: { "big@mk": [{ scope: "user", installPath: plugin("big") }], "small@mk": [{ scope: "user", installPath: plugin("small") }] } }),
+    );
+    const note = (await skillsNote("codex", cwd, home)).replaceAll(path.sep, "/");
+    const line = note.split("\n").find((l) => l.includes("/big/")) ?? "";
+    for (const n of names) {
+      assert.match(line, new RegExp(`big-${n}\\b`), "every bundled skill is still named, beside the folder it is in");
+      assert.match(note, new RegExp(`- own-${n}: Own ${n}\\.`));
+      assert.match(note, new RegExp(`- repo-${n}: Repo ${n}\\.`));
+    }
+    assert.doesNotMatch(note, /Bundled/);
+    assert.match(note, /- little: One of few\./, "a small plugin costs little, so it keeps its description");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

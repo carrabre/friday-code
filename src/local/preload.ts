@@ -185,7 +185,7 @@ contextBridge.exposeInMainWorld("fridayDesktop", {
    */
   alwaysOn: {
     get: (): Promise<unknown> => ipcRenderer.invoke("friday:always-on"),
-    set: (patch: { login?: boolean; loginAsked?: boolean; quit?: "ask" | "keep" | "quit"; plugged?: boolean }): Promise<unknown> => ipcRenderer.invoke("friday:always-on-set", patch),
+    set: (patch: { login?: boolean; loginAsked?: boolean; quit?: "ask" | "keep" | "quit"; plugged?: boolean; stay?: boolean }): Promise<unknown> => ipcRenderer.invoke("friday:always-on-set", patch),
   },
   /** Hosts (desktop-hosts.ts, spec 15): the switcher's list, a host's window opened, and Settings › Hosts. */
   hosts: {

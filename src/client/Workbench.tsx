@@ -3,7 +3,7 @@ import { panelAgents, panelProof } from "./browser/panel-agents.js";
 import { dragEnds } from "./drag-end.js";
 import { useFullFiles, WithPatches } from "./patchSource.js";
 import { Activity as Keep, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { mateOn, openThread, ThreadInPanel, useOpenThread } from "./Teammates.js";
+import { mateOn, openThread, ThreadInPanel, useOpenThread, useWhoseChat } from "./Teammates.js";
 import { ALL, useFocusedAgent } from "./agentFocus.js";
 import { RoomProfile } from "./TeamControls.js";
 import "./panels.css";
@@ -481,6 +481,7 @@ export function Workbench({
   // A crew mate's own chat: the session focused on it, not a room showing everyone whose lead's lane the panel was handed (the
   // Marketing room's panel showed Ivy's profile; Arun, 2026-11-15).
   const focusedNow = useFocusedAgent(sid);
+  useWhoseChat(sid, lane ?? "");
   const mateHere = !!state.options.team && !!lane && focusedNow !== ALL && !!mateOn(lane);
   // A crew mate's chat has one panel, its settings, which hold everything else (Arun, 2026-11-15: "get rid of the side panels stuff
   // for the agent page because it has everything in the agent settings"); the Crew room, which shares its session, never shows it.

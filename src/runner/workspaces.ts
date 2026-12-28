@@ -14,6 +14,7 @@ import { folderSetup, folderVars } from "./environment.js";
 import { addWorktree, dropWorktree, onWorktreeGone, parkLane, type WorktreeHow } from "./git.js";
 import { copiesOf } from "./dir-copies.js";
 import { BLOCK, stackFor } from "./stack.js";
+import { spawnApart } from "./apart.js";
 
 /**
  * Spec 32: one workspace record and one path for every parallel path (linked threads, Race, hubs, split big tasks, limit hand-off).
@@ -418,7 +419,7 @@ export async function runSetup(dir: string, thread?: string): Promise<WorkspaceI
     keep(`$ ${cmd}`);
     const exit = await new Promise<number>((resolve) => {
       const { bin, args } = shellLine(cmd);
-      const p = spawn(bin, args, { cwd: ws.path, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+      const p = spawnApart(bin, args, { cwd: ws.path, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
       running.set(key(ws.path), {
         kill: () => {
           stopped = true;
@@ -501,7 +502,7 @@ export async function teardown(dir: string): Promise<"none" | "done" | "failed">
   for (const cmd of list) {
     const ok = await new Promise<boolean>((resolve) => {
       const { bin, args } = shellLine(cmd);
-      const p = spawn(bin, args, { cwd: ws.path, env, stdio: "ignore", windowsHide: true });
+      const p = spawnApart(bin, args, { cwd: ws.path, env, stdio: "ignore", windowsHide: true });
       const t = setTimeout(() => (p.kill("SIGKILL"), resolve(false)), Math.max(1000, end - Date.now()));
       p.on("error", () => (clearTimeout(t), resolve(false)));
       p.on("exit", (c) => (clearTimeout(t), resolve(c === 0)));

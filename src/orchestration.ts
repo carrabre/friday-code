@@ -138,7 +138,7 @@ export const SOLO_TOOLS = ["show_preview", "preview_screenshot", "post_proof", "
  * What a person turned on, or what the driver makes for the person to see (spec 18: show, cards, artifacts, designs): offered alone too,
  * never talk between agents.
  */
-export const SOLO_EXTRAS = ["show", "show_ui", "update_ui", "make_artifact", "edit_artifact", "update_table", "read_artifact", "list_artifacts", "note_artifact", "browser", "computer", "manage_machines", "design"] as const;
+export const SOLO_EXTRAS = ["show", "show_ui", "update_ui", "make_artifact", "edit_artifact", "update_table", "read_artifact", "list_artifacts", "note_artifact", "browser", "computer", "manage_machines", "send_email", "save_event", "design"] as const;
 
 /** The instructions a lone driver's `friday` server gives, in place of the long block about other agents (MESH_INSTRUCTIONS). */
 export const SOLO_INSTRUCTIONS =

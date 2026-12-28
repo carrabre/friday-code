@@ -7,7 +7,7 @@ import type { ChildProcess } from "node:child_process";
 import { setScreenDriver } from "./runner/computer.js";
 import { BrowserWindow, desktopCapturer, screen, shell, systemPreferences } from "electron";
 
-type Ask = { kind?: string; id?: string; maxWidth?: number; lane?: string; name?: string | null };
+type Ask = { kind?: string; id?: string; maxWidth?: number; window?: number; lane?: string; name?: string | null };
 
 let bar: BrowserWindow | null = null;
 /** Bars Friday is closing itself, told from the person's Stop. */
@@ -91,12 +91,13 @@ function showBar(stop: (key: string) => void): void {
 }
 
 /** The primary screen, at most `maxWidth` wide, and where it sits in the mouse's coordinates. */
-async function capture(maxWidth: number): Promise<Record<string, unknown>> {
+async function capture(maxWidth: number, window?: number): Promise<Record<string, unknown>> {
   if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") !== "granted") {
     // Asking is a capture: the first one brings up the system's prompt and puts Friday in the list.
     void desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }).catch(() => {});
     return { error: "Friday can't see the screen yet: allow it under System Settings › Privacy & Security › Screen Recording, then try again." };
   }
+  if (window !== undefined) return captureWindow(window, maxWidth);
   const d = screen.getPrimaryDisplay();
   // Linux can't keep a window out of a capture (setContentProtection does nothing there): the bar steps aside for it.
   const hide = process.platform === "linux" && bar && !bar.isDestroyed() && bar.isVisible() ? bar : null;
@@ -109,6 +110,14 @@ async function capture(maxWidth: number): Promise<Record<string, unknown>> {
   } finally {
     if (hide && !hide.isDestroyed() && bar === hide) hide.showInactive();
   }
+}
+
+/** One window alone, by macOS's number for it, whatever is over it: for an agent held to it (computer.ts captureWindow). */
+async function captureWindow(id: number, maxWidth: number): Promise<Record<string, unknown>> {
+  const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: maxWidth, height: maxWidth } });
+  const src = sources.find((s) => s.id.split(":")[1] === String(id));
+  if (!src || src.thumbnail.isEmpty()) return { error: "That window isn't there to picture." };
+  return { window: id, data: src.thumbnail.toJPEG(80).toString("base64"), mimeType: "image/jpeg", ...src.thumbnail.getSize() };
 }
 
 async function captureShown(d: Electron.Display, maxWidth: number): Promise<Record<string, unknown>> {
@@ -167,7 +176,7 @@ export function onScreenMessage(child: ChildProcess, m: Ask): boolean {
   if (typeof id !== "string") return true;
   const reply = (r: Record<string, unknown>) => child.connected && child.send({ kind: "screen.done", id, ...r });
   if (m.kind === "screen.capture")
-    void capture(typeof m.maxWidth === "number" ? m.maxWidth : 1280)
+    void capture(typeof m.maxWidth === "number" ? m.maxWidth : 1280, typeof m.window === "number" ? m.window : undefined)
       .then(reply)
       .catch((e: Error) => reply({ error: e.message || "Couldn't capture the screen." }));
   else if (m.kind === "screen.status") reply(status());
@@ -180,7 +189,7 @@ export function registerScreen(): void {
   const stops = new Set<(key: string) => void>();
   const stop = (key: string) => stops.forEach((f) => f(key));
   setScreenDriver({
-    capture: (maxWidth) => capture(maxWidth).catch((e: Error) => ({ error: e.message || "Couldn't capture the screen." })),
+    capture: (maxWidth, window) => capture(maxWidth, window).catch((e: Error) => ({ error: e.message || "Couldn't capture the screen." })),
     using: (key, name) => {
       if (name) using.set(key, name);
       else using.delete(key);

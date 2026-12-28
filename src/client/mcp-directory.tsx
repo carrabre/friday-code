@@ -8,6 +8,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import { ClaudeMark } from "./BrandMarks.js";
 import { Icon, type IconName } from "./icons.js";
+import { MailboxSheet } from "./Mailbox.js";
 import { hostApi } from "./local.js";
 import { CATEGORIES, MCP_CATALOG, type CatalogEntry, type Category } from "./mcp-catalog.js";
 import { openOutside } from "./openOutside.js";
@@ -38,8 +39,8 @@ const OWN_APP: Record<string, { where: string; how: string }> = {
 };
 
 const trim = (u: string) => u.replace(/\/+$/, "");
-/** The server from a directory entry, when it's here: by the entry it came from, or its address. */
-export const serverFor = (e: CatalogEntry, servers: ConnectionView[]) => servers.find((s) => s.catalog === e.id) ?? servers.find((s) => s.url && trim(s.url) === trim(e.url));
+/** Friday's own can be connected more than once: one that needs you first. The server from a directory entry, when it's here: by the entry it came from, or its address. */
+export const serverFor = (e: CatalogEntry, servers: ConnectionView[]) => (e.own ? servers.find((s) => s.catalog === e.id && !!s.status && !s.status.ok) : undefined) ?? servers.find((s) => s.catalog === e.id) ?? servers.find((s) => s.url && trim(s.url) === trim(e.url));
 
 /** The service's own mark: its logo from its own site, the drawn mark until that loads or when it won't. */
 export function ServiceMark({ entry, size = 20, tile = size + 14 }: { entry: CatalogEntry; size?: number; /** The tile around it: 28 on a card or a row, 36 at the head of its drawer. */ tile?: number }) {
@@ -130,6 +131,23 @@ export function ServiceSheet({ identity, entry, servers, builtIn, onClose, onCha
   };
 
   const st = here?.status;
+  // Friday's own Email and Calendar: a form of theirs, and as many accounts as there are (Mailbox.tsx).
+  const [had] = useState(!!here);
+  if (entry.own)
+    return (
+      <Frame drawer={had} onClose={onClose}>
+        <DialogHeader>
+          <div className="mdir-sheet-head">
+            <ServiceMark entry={entry} size={26} />
+            <div>
+              <DialogTitle>{entry.name}</DialogTitle>
+              <DialogDescription>{entry.blurb}</DialogDescription>
+            </div>
+          </div>
+        </DialogHeader>
+        <MailboxSheet identity={identity} kind={entry.id === "calendar" ? "calendar" : "email"} servers={servers} onChanged={onChanged} />
+      </Frame>
+    );
   // Connected when opened: its drawer from the right (the approved mock, 2026-11-27). Not yet: the sheet in the middle, to connect.
   const [drawer] = useState(!!here);
   return (
@@ -516,7 +534,8 @@ const toolWords = (n: string) => {
 /**
  * Services left out of this computer's directory for now, because none of them can be used from here yet (Arun, 2026-11-17:
  * "disable all of the google ones for now.... on the app and get rid of the ones we cannot use right now"): Google's Gmail,
- * Calendar and Chat servers answer calls only for Cloud projects in its Workspace Developer Preview; Calendly signs in only apps
+ * Calendar and Chat servers answer calls only for Cloud projects in its Workspace Developer Preview (Email and Calendar reach the
+ * same accounts another way: mailbox/service.ts); Calendly signs in only apps
  * at an https address; Similarweb's firewall refuses Friday. One already connected still shows, so it can be turned off or
  * removed. The hosted edition's catalogue keeps them.
  */
@@ -561,6 +580,7 @@ function metaOf(s: ConnectionView): string {
 
 /** How a service connects: its chip when that's worth saying (Your app, Runs here), its card's one button, and the line beside it. */
 function howOf(e: CatalogEntry, builtIn: boolean): { chip?: string; act: string; hint: string } {
+  if (e.own) return { act: "Connect", hint: e.id === "email" ? "With an app password" : "With a private link" };
   if (e.local) return { chip: "Runs here", act: "Set up", hint: "Runs on this computer" };
   if (e.auth === "token") return e.tokenOptional ? { act: "Connect", hint: "A key is optional" } : { act: "Add key", hint: "With a key of yours" };
   if (e.auth === "none") return { act: "Connect", hint: "Nothing to sign in to" };
@@ -626,7 +646,7 @@ export function Directory({
   const catalog = MCP_CATALOG.filter((e) => !NOT_HERE_YET.has(e.id) || serverFor(e, servers));
   const entryOf = (s: ConnectionView) => MCP_CATALOG.find((e) => serverFor(e, [s]));
   // Yours: every server connected through Friday, the directory's and your own (Custom server), in the order they were added.
-  const nameOf = (s: ConnectionView) => entryOf(s)?.name ?? s.name;
+  const nameOf = (s: ConnectionView) => `${entryOf(s)?.name ?? s.name}${s.account ? ` (${s.account})` : ""}`;
   const mineMatch = (s: ConnectionView) => !needle || `${nameOf(s)} ${lineOf(s)}`.toLowerCase().includes(needle);
   const signin = servers.filter((s) => stateOf(s) === "signin");
   const theirs = claudeCodeNames.filter((n) => !needle || n.toLowerCase().includes(needle));

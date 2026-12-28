@@ -1,0 +1,82 @@
+/* The Factory's map (MapParts.tsx, Line.tsx, Start.tsx): cards on the board, the wires between them, the work on its way along them. */
+.fc-map-wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.fc-map-wires path { fill: none; stroke: color-mix(in srgb, var(--acc) 48%, var(--panel)); stroke-width: 1.5; transition: d 320ms var(--ease-out), opacity 200ms; }
+.fc-map-wires path[data-dash] { stroke-dasharray: 4 4; }
+.fc-map-wires g[data-live] > path { stroke: var(--acc); }
+.fc-map-wires marker circle { fill: color-mix(in srgb, var(--acc) 60%, var(--panel)); }
+.fc-map-wires g[data-dim] { opacity: .28; }
+.fc-map-token { offset-rotate: 0deg; animation: fc-map-go 2.8s linear infinite; }
+.fc-map-token circle { fill: var(--acc); }
+.fc-map-token circle:first-child { opacity: .18; }
+@keyframes fc-map-go { 0% { offset-distance: 0; opacity: 0; } 8%, 92% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+.fc-map-word { position: absolute; transform: translate(-50%, -50%); height: 20px; box-sizing: border-box; padding: 2px 7px; border-radius: 6px; background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); font: 500 12px/16px var(--font); white-space: nowrap; pointer-events: none; transition: left 320ms var(--ease-out), top 320ms var(--ease-out), opacity 200ms; }
+.fc-map-word[data-dim] { opacity: .35; }
+
+.fc-map-card { position: absolute; box-sizing: border-box; padding: 10px; border-radius: var(--r-lg); background: var(--card); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .05); color: var(--ink); font: 400 13px/20px var(--font); list-style: none; cursor: grab; user-select: none; transition: left 320ms var(--ease-out), top 320ms var(--ease-out), width 320ms var(--ease-out), height 320ms var(--ease-out), box-shadow 140ms, opacity 200ms; }
+.fc-map-card:hover { box-shadow: 0 0 0 1px var(--border-strong), 0 4px 14px rgb(0 0 0 / .06); }
+.fc-map-card[data-moving] { z-index: 3; cursor: grabbing; box-shadow: 0 0 0 1px var(--border-strong), 0 12px 28px rgb(0 0 0 / .14); }
+/* What is dragged is under the pointer, not on its way there; nor are its wires. */
+.fc-map-still :is(.fc-map-card, .fc-map-word, .fc-map-wires path) { transition: none; }
+.fc-map-card[data-live] { background: linear-gradient(135deg, color-mix(in srgb, var(--acc) 12%, var(--card)), var(--card) 55%); box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 32%, transparent), 0 1px 2px rgb(0 0 0 / .05); }
+.fc-map-card[data-need] { background: linear-gradient(135deg, color-mix(in srgb, var(--amber) 13%, var(--card)), var(--card) 60%); }
+.fc-map-card[data-off] { background: transparent; box-shadow: none; outline: 1px dashed var(--border-strong); outline-offset: -1px; color: var(--text-muted); }
+.fc-map-card[data-dim] { opacity: .4; }
+.fc-map-card[data-picked] { box-shadow: 0 0 0 1.5px var(--acc), 0 0 0 5px var(--acc-soft); }
+.fc-map-card svg { flex: none; display: block; }
+.fc-map-head { display: flex; align-items: center; gap: 9px; min-width: 0; height: 32px; }
+.fc-map-words { flex: 1; min-width: 0; }
+.fc-map-words :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-map-words b { font-weight: 500; line-height: 17px; }
+.fc-map-words small { color: var(--text-muted); font-size: 12px; line-height: 15px; }
+.fc-map-tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); }
+.fc-map-tile[data-tone="on"] { background: var(--acc-soft); box-shadow: none; color: var(--acc-text); }
+.fc-map-tile[data-tone="need"] { background: color-mix(in srgb, var(--amber) 15%, transparent); box-shadow: none; color: var(--amber); }
+/* A whole card that is pressed: its button lies over all of it, and what can be pressed inside it over that. */
+.fc-map-press { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: inherit; outline: none; }
+.fc-map-press::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-lg); }
+.fc-map-press:focus-visible::after { box-shadow: 0 0 0 2px var(--acc); }
+.fc-map-card :is(.fc-line-on, .fc-map-job, .ui-dmc, .fc-map-shut, .ui-swc, .fc-map-check) { position: relative; z-index: 1; }
+
+.fc-map-mini { display: flex; align-items: center; justify-content: space-between; margin-top: 11px; background: linear-gradient(var(--border-strong) 0 0) center / calc(100% - 26px) 1.5px no-repeat; pointer-events: none; }
+.fc-map-mini i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--card); box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); font: 500 11px/1 var(--font); }
+.fc-map-mini i[data-state="done"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 50%, var(--card)); }
+.fc-map-mini i[data-state="running"] { box-shadow: 0 0 0 1.5px var(--acc), 0 0 0 4px var(--acc-soft); }
+.fc-map-job { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; height: 30px; margin-top: 4px; padding: 0 9px; border: 0; border-radius: var(--r-md); background: var(--aui-subtle); color: var(--ink); font: 400 12.5px/18px var(--font); text-align: left; cursor: pointer; }
+.fc-map-jobs { margin-top: 9px; }
+.fc-map-job:hover { background: var(--hover-strong); }
+.fc-map-job:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.fc-map-job > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-map-more { margin: 6px 2px 0; color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.fc-map-group { position: absolute; border-radius: 20px; background: color-mix(in srgb, var(--acc) 3%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 14%, transparent); pointer-events: none; transition: left 320ms var(--ease-out), top 320ms var(--ease-out), width 320ms var(--ease-out), height 320ms var(--ease-out); }
+.fc-map-still .fc-map-group { transition: none; }
+
+/* One opened in place: its steps stand on it, on the same board. */
+.fc-map-card[data-open] { padding: 10px 14px; border-radius: 18px; background: color-mix(in srgb, var(--acc) 5%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 26%, transparent); cursor: grab; }
+.fc-map-card[data-open] .fc-map-press::after { content: none; }
+.fc-map-card[data-open] .fc-map-press { width: auto; flex: 0 1 auto; padding-right: 6px; border-radius: var(--r-md); cursor: default; }
+.fc-map-card[data-open] .fc-map-press:focus-visible { box-shadow: 0 0 0 2px var(--acc); }
+.fc-map-card[data-open] .fc-map-row { justify-content: flex-start; }
+.fc-map-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fc-map-row > .fc-map-press { flex: 1; min-width: 0; }
+.fc-map-shut { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-muted); cursor: pointer; }
+.fc-map-shut:hover { background: var(--hover-strong); color: var(--ink); }
+.fc-map-shut:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.fc-map-new { display: flex; align-items: center; }
+
+.fc-line-panel > header .fc-map-words { margin-left: 6px; }
+.fc-line-panel p { margin: 0; }
+.fc-map-pics { display: grid; gap: 8px; }
+.fc-map-pics[data-n="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fc-map-pics figure { position: relative; margin: 0; overflow: hidden; border-radius: var(--r-md); background: var(--hover-strong); }
+.fc-map-pics :is(img, video) { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; }
+.fc-map-pics .ui-bdg, .fc-map-pics figure > :last-child { position: absolute; right: 6px; top: 6px; }
+.fc-map-plan { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.fc-map-seen { gap: 6px !important; }
+.fc-map-seen p { display: flex; align-items: flex-start; gap: 8px; }
+.fc-map-seen svg { flex: none; margin-top: 3px; color: var(--green); }
+.fc-map-err { color: var(--red); }
+.fc-map-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .fc-map-token { display: none; }
+  .fc-map-card, .fc-map-word, .fc-map-group, .fc-map-wires path { transition: none; }
+}

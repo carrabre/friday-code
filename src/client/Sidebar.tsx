@@ -71,6 +71,7 @@ import { byState, DoneRing, reducedMotion, StateRing, useFlip, useNow, useSecond
 import { fitLater, useRowFit } from "./sidebar-fit.js";
 import { Shine } from "./shine.js";
 import { MateLast } from "./MateLast.js";
+import { CrewFoot, FaceMark, MateLines, rowTime, useCrewHidden, useFacesWidth } from "./crew-row.js";
 import { api } from "./api.js";
 import { continueOnItems, hasOtherComputers } from "./continue-on.js";
 import { markUnread, useUnread } from "./unread.js";
@@ -121,7 +122,7 @@ export interface SidebarProps {
   /** On the new-session page opened from a project's "New session here": the project it will go in, shown in the list. */
   draftProject?: string | undefined;
   view:
-    | "home" | "session" | "connections" | "agents" | "automations" | "people" | "library" | "crew" | "board" | "sessions-board" | "deepdive" | "design" | "mcp" | "skills" | "review" | "needs" | "settings" | "models";
+    | "home" | "session" | "connections" | "agents" | "automations" | "people" | "library" | "crew" | "board" | "sessions-board" | "deepdive" | "factory" | "design" | "mcp" | "skills" | "review" | "needs" | "settings" | "models";
   /** Whether the chat list is showing beside the rail. */
   panelOpen: boolean;
   /** Whether the session list shows beside the rail: false when the sidebar's button folded it and the rail stayed. */
@@ -156,6 +157,7 @@ export interface SidebarProps {
   onOpenSessionsBoard?: () => void;
   /** Deep Dive: the repos explained (DeepDive.tsx). */
   onOpenDeepDive?: () => void;
+  onOpenFactory?: () => void;
   /** Design: components and screens drawn as real markup, and handed to threads (design/DesignPage.tsx). */
   onOpenDesign?: () => void;
   /** MCP servers for every coding tool on this computer (McpServers.tsx). */
@@ -186,7 +188,7 @@ export interface SidebarProps {
 /**
  * The sidebar, in the Dass design language (docs/dass-design-language.md): one column, no rail (Arun, 2026-10-19: "get rid of
  * this"). Where you are at the top, with New session; then the places, the few used most in sight and the rest under More;
- * then what you work in, with what waits on you pulled to the top; and you, the theme and Settings at the foot. Built from
+ * then what you work in, with what waits on you pulled to the top; and you and Settings at the foot. Built from
  * shadcn's sidebar pieces, inside the app's own frame (the grid and the Mac window's bar hold it where it was).
  */
 /**
@@ -245,6 +247,15 @@ function drawPanelWidth(px: number): void {
     el.sheet!.insertRule(`${PANEL_DRAWN} { --panel-w: ${px}px; }`);
     panelRule = el.sheet!.cssRules[0] as CSSStyleRule;
   } else panelRule.style.setProperty("--panel-w", `${px}px`);
+}
+/** The Crew side as faces alone (crew-row.tsx): the rail and one face across. The width the person set is left as it was. */
+const FACES_W = 72;
+let wide = 0;
+function narrowPanel(on: boolean): void {
+  if (on) {
+    wide = panelNow;
+    drawPanelWidth(RAIL_W + FACES_W);
+  } else drawPanelWidth(wide || PANEL_START);
 }
 function setPanelWidth(w: number, keep = true): void {
   drawPanelWidth(clampPanel(w));
@@ -412,7 +423,7 @@ export function Sidebar(p: SidebarProps) {
               waits={railWaits(p.attention)}
               identity={p.identityForApi}
               reviewsWaiting={p.reviewsWaiting}
-              offers={`${!!p.onOpenDeepDive}${!!p.onOpenDesign}${!!p.onOpenCustomize}`}
+              offers={`${!!p.onOpenDeepDive}${!!p.onOpenFactory}${!!p.onOpenDesign}${!!p.onOpenCustomize}`}
             />
             <OssList p={p} folded={railOnly} />
           </div>
@@ -489,8 +500,9 @@ function SessionRing({ state, crew, working, title, unread = false, stopped = fa
   return <StateRing state={pr} title={title} />;
 }
 
+const LINKED_WORK = "Its linked threads are working";
 /** A thread tab's ring (threads.tsx), worked out as its sidebar row's is (ChatRow), so a tab and its row never disagree. */
-export function ThreadRing({ attention: a, sid, active }: { attention: AttentionState; sid: string; active: boolean }) {
+export function ThreadRing({ attention: a, sid, active, linked = false }: { attention: AttentionState; sid: string; active: boolean; /** One of its linked threads is at work. */ linked?: boolean }) {
   const now = useNow(30_000);
   const unread = useUnread().has(sid);
   const needs = a.items.find((i) => i.sid === sid) ?? null;
@@ -499,9 +511,9 @@ export function ThreadRing({ attention: a, sid, active }: { attention: Attention
   // A linked thread its parent asks about (stopped short, checks failed) is amber here too, as its sidebar row is.
   const asked = !working && a.items.some((i) => i.about === sid);
   const checking = a.checking.get(sid);
-  const state = needs || asked || (a.needSids.has(sid) && !working) ? "needs" : working ? "working" : checking ? "checking" : "idle";
+  const state = needs || asked || (a.needSids.has(sid) && !working) ? "needs" : working || linked ? "working" : checking ? "checking" : "idle";
   const quiet = working && !needs && crewQuiet(crew, now) && working.heardAt ? quietFor(working.heardAt, now) : undefined;
-  return <SessionRing state={state} crew={crew} working={working} unread={unread && !active && state === "idle"} stopped={needs?.kind === "stopped"} quiet={quiet} title={needs ? `${needs.kind === "stopped" ? "" : "Needs you: "}${shortPaths(needs.detail ?? needs.text)}` : working ? workingTitle(working, crew) : checking ? checkingTitle(checking) : undefined} />;
+  return <SessionRing state={state} crew={crew} working={working} unread={unread && !active && state === "idle"} stopped={needs?.kind === "stopped"} quiet={quiet} title={needs ? `${needs.kind === "stopped" ? "" : "Needs you: "}${shortPaths(needs.detail ?? needs.text)}` : working ? workingTitle(working, crew) : state === "working" ? LINKED_WORK : checking ? checkingTitle(checking) : undefined} />;
 }
 
 /**
@@ -684,7 +696,7 @@ function ListFilter({ p }: { p: SidebarProps }) {
 
 const NEEDS_CLOSED_KEY = "friday.sidebar.needsClosed";
 
-// ── the foot: you, the theme, Settings ──────────────────────────────────────────────────────
+// ── the foot: you, Settings ──────────────────────────────────────────────────────
 
 /**
  * The places as a row of icons at the sidebar's foot, in place of their list under New session (Arun, 2026-10-24: "remove these
@@ -931,6 +943,7 @@ function OssRailView({ p }: { p: SidebarProps } & RailShows) {
   add({ id: "automations", icon: "automations", label: "Automations", go: p.onOpenAutomations, on: p.view === "automations" || p.view === "agents", render: () => item({ id: "automations", icon: "automations", label: "Automations", on: p.view === "automations" || p.view === "agents", go: p.onOpenAutomations, warm: "automations" }) });
   add({ id: "review", icon: "gitPullRequest", label: "Code Review", go: p.onOpenReview, render: () => item({ id: "review", icon: "gitPullRequest", label: "Code Review", on: p.view === "review", go: p.onOpenReview, warm: "review", n: p.reviewsWaiting || undefined, needs: true }) });
   if (p.onOpenDesign) add({ id: "design", icon: "design", label: "Design", go: p.onOpenDesign });
+  if (p.onOpenFactory) add({ id: "factory", icon: "factory", label: "Factory", go: p.onOpenFactory });
   if (p.onOpenDeepDive) add({ id: "deepdive", icon: "puzzle", label: "Deep Dive", go: p.onOpenDeepDive });
   // MCP servers and Skills, one place with a tab each (Arun, 2026-11-20): lit on either.
   if (p.onOpenCustomize) {
@@ -1037,7 +1050,7 @@ function CrewIcon({ seeds }: { seeds: string[] }) {
 }
 
 /** Pages of their own, on the rail: none of them is the Sessions or the Agents list. */
-export const RAIL_PAGES = ["needs", "board", "sessions-board", "deepdive", "design", "mcp", "skills", "review", "automations", "agents", "models", "settings"];
+export const RAIL_PAGES = ["needs", "board", "sessions-board", "deepdive", "factory", "design", "mcp", "skills", "review", "automations", "agents", "models", "settings"];
 
 /**
  * The list beside the rail: the crew's own on the Agents side (CrewList), New session and your sessions on the other, with no
@@ -1107,15 +1120,21 @@ function CrewList({ p }: { p: SidebarProps }) {
   // Pinned agents and how the list looks, kept in this browser (Arun, 2026-11-18: the clean Agents sidebar, "modern, easy to use").
   const [pins, setPins] = useCrewPins();
   const [view, setView] = useCrewView();
+  const [hidden, hide] = useCrewHidden();
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+  // Faces alone where there is a rail to stand beside; a search is typed in the full list.
+  const faces = view.density === "faces" && RAIL_W > 0;
+  useFacesWidth(faces, narrowPanel);
   if (!t) return <div className="sb-list oss-crew flex min-w-0 flex-1 flex-col" />;
   const has = (...words: (string | null | undefined)[]) => !q.trim() || words.some((w) => w?.toLowerCase().includes(q.trim().toLowerCase()));
   const rank = (s: string) => (s === "waiting" ? 0 : s === "stopped" ? 1 : s === "working" ? 2 : 3);
-  const sorted = [...ownOf(t)].sort((a, b) => (view.sort === "name" ? a.name.localeCompare(b.name) : rank(a.status) - rank(b.status) || (b.lastAt ?? 0) - (a.lastAt ?? 0)));
-  // Pinned ones sit as faces at the top, out of the list below; a search looks through all of them.
+  const everyone = [...ownOf(t)].sort((a, b) => (view.sort === "name" ? a.name.localeCompare(b.name) : rank(a.status) - rank(b.status) || (b.lastAt ?? 0) - (a.lastAt ?? 0)));
+  // The hidden ones wait at the foot; a search looks through all of them.
+  const away = everyone.filter((m) => hidden.has(m.id));
+  const sorted = q.trim() ? everyone : everyone.filter((m) => !hidden.has(m.id));
+  // Pinned ones are rows at the top, out of the list below (Arun, 2026-12-26); a search looks through all of them.
   const pinned = q.trim() ? [] : sorted.filter((m) => pins.has(m.id));
-  // A pinned lead stays in its team too, crowned at its head (the org tree mockup); in one list it is only up top.
-  const teamsShown = folders.folders.length > 0 && !view.flat;
-  const mates = sorted.filter((m) => has(m.name, m.role) && (teamsShown || !pinned.includes(m)));
+  const mates = sorted.filter((m) => has(m.name, m.role) && !pinned.includes(m));
   const pin = (id: string, on: boolean) => {
     const next = new Set(pins);
     if (on) next.add(id);
@@ -1140,7 +1159,7 @@ function CrewList({ p }: { p: SidebarProps }) {
       ];
     const move = moveItems(id, folders, saveFolders, ask);
     const m = id.startsWith("mate:") ? t.teammates.find((x) => `mate:${x.id}` === id) : null;
-    const pinItem = m ? { label: pins.has(m.id) ? "Unpin" : "Pin as a lead", icon: "pin" as const, onSelect: () => pin(m.id, !pins.has(m.id)) } : null;
+    const pinItem = m ? { label: pins.has(m.id) ? "Unpin" : "Pin", icon: "pin" as const, onSelect: () => pin(m.id, !pins.has(m.id)) } : null;
     if (m) {
       // Its team's lead, and a new team with it (Arun, 2026-11-28, the crew's teams).
       const team = folders.folders.find((f) => f.id === folders.place[id]);
@@ -1149,7 +1168,8 @@ function CrewList({ p }: { p: SidebarProps }) {
         { label: `New team with ${m.name}`, icon: "users", onSelect: () => setTeaming({ first: id }) },
       ];
       const own = mateItems({ identity: p.identityForApi, team: t, mate: m, ask });
-      return [pinItem!, ...teamItems, ...own.slice(0, -1), ...move, own.at(-1)];
+      const hideItem: MenuItem = hidden.has(m.id) ? { label: "Show in the list", icon: "eye", onSelect: () => hide(m.id, false) } : { label: "Hide from the list", icon: "minus", sub: "It goes on working", onSelect: () => hide(m.id, true) };
+      return [pinItem!, hideItem, ...teamItems, ...own.slice(0, -1), ...move, own.at(-1)];
     }
     // A room's own (the Crew room has no other): open, edit, remove, with the folders between.
     const r = (t.rooms ?? []).find((x) => `room:${x.id}` === id);
@@ -1163,6 +1183,7 @@ function CrewList({ p }: { p: SidebarProps }) {
       className="sb-list oss-crew flex min-w-0 flex-1 flex-col"
       role="group"
       aria-label="Your crew"
+      data-faces={faces || undefined}
       // A right-click anywhere on it, its empty space too, opens what can be made here (Arun, 2026-11-15: "ALLOW FOR RIGHT CLICK ON
       // THIS SIDE BAR!!!!! LIKE ANYWHERE ON IT LIKE THE EMPTY SPACE"). A row's or a group's own menu comes first; the search keeps
       // the system's, for paste.
@@ -1173,6 +1194,11 @@ function CrewList({ p }: { p: SidebarProps }) {
       }}
     >
       <div className="oss-crew-head">
+        {faces && (
+          <button type="button" className="oss-agents-add crew-names" aria-label="Show names" title="Show names" onClick={() => setView({ ...view, density: "cozy" })}>
+            <Icon name="sidebar" size={16} />
+          </button>
+        )}
         <button type="button" className="oss-crew-title mr-auto" data-active={onPage || undefined} onClick={() => (p.onNew(), choosePlace("team"))} title="All your agents, what needs you and what finished today">
           Crew
         </button>
@@ -1195,8 +1221,9 @@ function CrewList({ p }: { p: SidebarProps }) {
           label="View options"
           items={() => [
             { heading: "Density" },
-            { label: "Cozy", icon: "list", sub: "Face, name and what it's on", checked: view.density === "cozy", onSelect: () => setView({ ...view, density: "cozy" }) },
+            { label: "Cozy", icon: "list", sub: "Two lines: who, and what it says", checked: view.density === "cozy", onSelect: () => setView({ ...view, density: "cozy" }) },
             { label: "Compact", icon: "collapseAll", sub: "One line each, more in view", checked: view.density === "compact", onSelect: () => setView({ ...view, density: "compact" }) },
+            RAIL_W > 0 && { label: "Faces", icon: "users", sub: "Only their faces", checked: faces, onSelect: () => setView({ ...view, density: "faces" }) },
             { heading: "Sort" },
             { label: "Needs you first", icon: "hand", checked: view.sort === "attention", onSelect: () => setView({ ...view, sort: "attention" }) },
             { label: "By name", icon: "user", checked: view.sort === "name", onSelect: () => setView({ ...view, sort: "name" }) },
@@ -1248,36 +1275,6 @@ function CrewList({ p }: { p: SidebarProps }) {
         <SearchIcon aria-hidden="true" />
         <input type="search" placeholder="Search" aria-label="Search agents and rooms" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQ("")} />
       </label>
-      {/* Pinned agents as leads: a tile each, three across, that glows from its foot with what it is doing, blue at work and amber
-          when it needs you (the kit's Gradient Floor; Arun, 2026-11-28, the crew sidebar's org tree). No ring round a face. */}
-      {pinned.length > 0 && (
-        <div className="crew-leads" role="list" aria-label="Leads">
-          {pinned.map((m) => {
-            const st = rowState(m, mateStatus(m));
-            const on = p.activeSid === t.sid && focused === m.lane;
-            return (
-              <div key={m.id} role="listitem" className="crew-lead" data-s={m.status} data-active={on || undefined}>
-                <button
-                  type="button"
-                  className="crew-lead-btn"
-                  title={st.line ? `${m.name}: ${st.line}` : m.name}
-                  aria-label={`${m.name}, ${st.word}`}
-                  onClick={() => openTeammate(t, m.lane, p.onOpen)}
-                  onContextMenu={(e) => (e.preventDefault(), e.stopPropagation(), setMenuAt({ id: `mate:${m.id}`, x: e.clientX, y: e.clientY }))}
-                >
-                  <Face seed={m.look ?? m.name} size={32} status={m.status} lead />
-                  <span className="crew-lead-name">{m.name}</span>
-                </button>
-                {m.status === "waiting" && <span className="crew-lead-ask" aria-hidden="true" />}
-                {m.status === "working" && <WorkingOrb who={m.name} />}
-                <button type="button" className="crew-lead-unpin" aria-label={`Unpin ${m.name}`} onClick={() => pin(m.id, false)}>
-                  <Icon name="pin" size={11} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
       <div className={`oss-crew-scroll${view.density === "compact" ? " compact" : ""}`}>
         {(() => {
           // Each crew mate and room as its row, carried by a drag onto a folder and opened from a right-click.
@@ -1299,11 +1296,12 @@ function CrewList({ p }: { p: SidebarProps }) {
                   <span className="oss-crew-top">
                     <b>{r.name}</b>
                     {r.ring && r.ring !== "working" && <MateRing status={r.ring} title={r.state?.word} />}
-                    {/* No time on the crew's rows (the org tree mockup, Arun 2026-11-28). */}
                     {r.state ? (
                       <span className="oss-crew-state" data-tone={r.state.tone}>
                         {r.state.word}
                       </span>
+                    ) : view.density === "cozy" && r.at ? (
+                      <span className="crew-when">{rowTime(r.at)}</span>
                     ) : null}
                   </span>
                   {/* A room's last words as plain text: the lead's Markdown ("**Notes**", `code`, its lists) as words on one line. */}
@@ -1314,20 +1312,33 @@ function CrewList({ p }: { p: SidebarProps }) {
             </div>
           );
           const mateRow = (m: (typeof mates)[number], teamLead = false) => {
-            // One line (Arun, 2026-11-28, the org tree): its face with its coding tool on its corner, its name, and only what matters
-            // after it: the question when it needs you (amber), the step under way (shining), a failure (red). At rest, its name alone.
+            // Two lines beside a larger face (crew-row.tsx; Arun, 2026-12-26). Compact is the one line of 2026-11-28: its face with its
+            // coding tool on its corner, its name, and after it the question, the step under way, a failure or its last words.
             const st = rowState(m, mateStatus(m));
             const tone = m.status === "waiting" ? "amber" : m.status === "working" ? "live" : m.status === "stopped" ? "red" : null;
             const on = pins.has(m.id);
+            const here = p.activeSid === t.sid && focused === m.lane;
+            const lead = teamLead || t.lead === m.lane;
+            const compact = view.density === "compact";
             return (
-              <div key={m.id} className="oss-crew-item crew-mate crew-tree-row" data-lead={teamLead || undefined} {...dragOf(`mate:${m.id}`)} onContextMenu={(e) => (e.preventDefault(), setMenuAt({ id: `mate:${m.id}`, x: e.clientX, y: e.clientY }))}>
-                <button type="button" className="oss-crew-row" data-active={(p.activeSid === t.sid && focused === m.lane) || undefined} onClick={() => openTeammate(t, m.lane, p.onOpen)} aria-label={`${m.name}: ${st.word}${st.line ? `, ${st.line}` : ""}`}>
+              <div key={m.id} className={`oss-crew-item crew-mate ${compact ? "crew-tree-row" : "crew-two-row"}`} title={faces ? `${m.name}: ${tone === "amber" ? "needs you" : st.line || st.word}` : undefined} data-lead={teamLead || undefined} {...dragOf(`mate:${m.id}`)} onContextMenu={(e) => (e.preventDefault(), setMenuAt({ id: `mate:${m.id}`, x: e.clientX, y: e.clientY }))}>
+                <button type="button" className="oss-crew-row" data-active={here || undefined} onClick={() => openTeammate(t, m.lane, p.onOpen)} aria-label={`${m.name}: ${st.word}${st.line ? `, ${st.line}` : ""}`}>
                   <span className="crew-face">
-                    <Face seed={m.look ?? m.name} size={view.density === "compact" ? 22 : 26} status={m.status} lead={teamLead || t.lead === m.lane} />
-                    <span className="crew-face-tool" aria-hidden="true">
-                      {m.tool === "friday" ? <FridayMark size={9} /> : <EngineMark tool={m.tool} size={9} />}
-                    </span>
+                    <Face seed={m.look ?? m.name} size={compact ? 26 : 36} status={m.status} lead={compact && lead} />
+                    {!compact && lead ? (
+                      <span className="crew-face-crown" aria-hidden="true">
+                        <Icon name="crown" size={9} />
+                      </span>
+                    ) : compact ? (
+                      <span className="crew-face-tool" aria-hidden="true">
+                        {m.tool === "friday" ? <FridayMark size={9} /> : <EngineMark tool={m.tool} size={9} />}
+                      </span>
+                    ) : null}
+                    {faces && <FaceMark m={m} active={here} />}
                   </span>
+                  {!compact ? (
+                    <MateLines m={m} role={roleWord(m.role ?? "")} tone={tone} line={st.line} active={here} screen={<ScreenDot mine={(l) => mateOn(l)?.id === m.id} />} />
+                  ) : (
                   <span className="crew-one">
                     <b>{m.name}</b>
                     {/* What it is, always beside its name (Arun, 2026-11-30: "i need to show the roles or these crew mates like assistant, engineer etc"). */}
@@ -1335,12 +1346,13 @@ function CrewList({ p }: { p: SidebarProps }) {
                     {/* Browsing now, on its screen (MateScreen.tsx): a quiet dot, no pop-up. */}
                     <ScreenDot mine={(l) => mateOn(l)?.id === m.id} />
                     {/* After its name: the step under way, "Needs you", a failure, or its last words with an unread dot (MateLast.tsx). */}
-                    {view.density !== "compact" && <MateLast m={m} tone={tone} line={st.line} active={p.activeSid === t.sid && focused === m.lane} />}
+                    <MateLast m={m} tone={tone} line={st.line} active={here} />
                   </span>
+                  )}
                 </button>
                 {m.status === "working" && <WorkingOrb who={m.name} />}
                 <span className="crew-acts">
-                  <button type="button" className="icon-btn tiny sb-row-pin" aria-label={on ? `Unpin ${m.name}` : `Pin ${m.name} as a lead`} title={on ? "Unpin" : "Pin as a lead"} onClick={() => pin(m.id, !on)}>
+                  <button type="button" className="icon-btn tiny sb-row-pin" aria-label={on ? `Unpin ${m.name}` : `Pin ${m.name}`} title={on ? "Unpin" : "Pin"} onClick={() => pin(m.id, !on)}>
                     <Icon name="pin" size={13} />
                   </button>
                   <MenuButton label={`Actions for ${m.name}`} items={() => itemsFor(`mate:${m.id}`)} />
@@ -1368,21 +1380,42 @@ function CrewList({ p }: { p: SidebarProps }) {
               <span>New team</span>
             </div>
           );
-          // No folders yet: rooms, then the crew, as before.
+          const pinnedRows = pinned.length > 0 && (
+            <div role="group" aria-label="Pinned" className="crew-section">
+              <div className="oss-crew-label">
+                <span>Pinned</span>
+              </div>
+              {pinned.map((m) => mateRow(m))}
+            </div>
+          );
+          // Opened from the foot (CrewFoot).
+          const hiddenRows = hiddenOpen && !q.trim() && away.length > 0 && (
+            <div role="group" aria-label="Hidden" className="crew-section">
+              <div className="oss-crew-label">
+                <span>Hidden</span>
+              </div>
+              {away.map((m) => mateRow(m))}
+            </div>
+          );
+          // No folders yet: the crew, then the chats they share.
           if (!folders.folders.length || (view.flat && !q.trim()))
             return (
               <>
+                {pinnedRows}
+                {mates.length > 0 && (
+                  <div className="oss-crew-label">
+                    <span>Mates</span>
+                    <MovingCount className="oss-crew-count" n={mates.length} />
+                  </div>
+                )}
+                {mates.map((m) => mateRow(m))}
                 {rooms.length > 0 && (
                   <div className="oss-crew-label">
                     <span>Chats</span>
                   </div>
                 )}
                 {rooms.map(roomRow)}
-                <div className="oss-crew-label">
-                  <span>Mates</span>
-                  <MovingCount className="oss-crew-count" n={ownOf(t).length} />
-                </div>
-                {mates.map((m) => mateRow(m))}
+                {hiddenRows}
                 {newGroup}
               </>
             );
@@ -1473,8 +1506,10 @@ function CrewList({ p }: { p: SidebarProps }) {
           };
           return (
             <>
+              {pinnedRows}
               {folders.folders.map((f) => group(f.id, f.name))}
               {group(null, "No team")}
+              {hiddenRows}
               {newGroup}
             </>
           );
@@ -1492,6 +1527,7 @@ function CrewList({ p }: { p: SidebarProps }) {
           </button>
         )}
       </div>
+      <CrewFoot hidden={away.length} needs={away.some((m) => m.status === "waiting")} open={hiddenOpen} onOpen={() => (setHiddenOpen(!hiddenOpen), faces && setView({ ...view, density: "cozy" }))} />
       {rooming && p.identityForApi && <RoomDialog identity={p.identityForApi} team={t} editing={null} onClose={() => setRooming(false)} onMade={(r) => openRoom(r, p.onOpen)} />}
       {editingRoom && <RoomDialog identity={p.identityForApi} team={t} editing={editingRoom} onClose={() => setEditingRoom(null)} onMade={() => setEditingRoom(null)} />}
       {menuAt && (
@@ -1537,14 +1573,14 @@ function useCrewPins(): [Set<string>, (s: Set<string>) => void] {
   };
   return [pins, save];
 }
-/** How the Agents side's list looks: Cozy or Compact, who needs you first or by name. */
-type CrewView = { density: "cozy" | "compact"; sort: "attention" | "name"; /** Everyone in one list, teams aside. */ flat?: boolean };
+/** How the Agents side's list looks: Cozy (two lines), Compact (one) or faces alone, who needs you first or by name. */
+type CrewView = { density: "cozy" | "compact" | "faces"; sort: "attention" | "name"; /** Everyone in one list, teams aside. */ flat?: boolean };
 const CREW_VIEW = "friday.crew.view";
 function useCrewView(): [CrewView, (v: CrewView) => void] {
   const [v, set] = useState<CrewView>(() => {
     try {
       const got = JSON.parse(localStorage.getItem(CREW_VIEW) ?? "{}") as Partial<CrewView>;
-      return { density: got.density === "compact" ? "compact" : "cozy", sort: got.sort === "name" ? "name" : "attention", flat: got.flat === true };
+      return { density: got.density === "compact" || got.density === "faces" ? got.density : "cozy", sort: got.sort === "name" ? "name" : "attention", flat: got.flat === true };
     } catch {
       return { density: "cozy", sort: "attention" };
     }
@@ -1696,11 +1732,11 @@ const tops = (rows: readonly RecentSession[]) => rows.filter((r) => !(r.parent &
  * A card's threads: five, then "Show N more", which opens the rest in place (Arun, 2026-11-27, the approved mock). The open thread is
  * never hidden behind it.
  */
-function CardRows({ rows: all, row: one, active, stand }: { rows: readonly RecentSession[]; row: RowOf; active: string | null; /** Where each stands: a parent's linked threads stay open while one works or waits on you, and their control counts them. */ stand?: (sid: string) => Stand }) {
+function CardRows({ rows: all, row: one, active, stand, first = 5 }: { rows: readonly RecentSession[]; row: RowOf; active: string | null; /** How many show before "Show N more". */ first?: number; /** Where each stands: a parent's linked threads stay open while one works or waits on you, and their control counts them. */ stand?: (sid: string) => Stand }) {
   const [more, setMore] = useState<boolean | null>(null);
   const { top: rows, row } = nested(all, one, active, stand);
   // The computer a thread runs on is said on its own row (sb-on-machine), so a card's threads stay in one list.
-  const cut = rows.length > 6 ? 5 : rows.length;
+  const cut = rows.length > first + 1 ? first : rows.length;
   const rest = rows.slice(cut);
   const open = more ?? rest.some((r) => r.sid === active || all.some((k) => k.parent === r.sid && k.sid === active));
   return (
@@ -2254,10 +2290,10 @@ function SessionsList({ p }: { p: SidebarProps }) {
    * the done tick its ended run alone would give (Arun, 2026-12-14: the sidebar ticked threads Details called stopped short or failed).
    */
   const ownAsk = (sid: string): "needs" | undefined => (p.attention.items.some((i) => i.about === sid) ? "needs" : undefined);
-  /** A parent's ring speaks for its linked threads too: one that needs you or failed shows on it (the roll-up). */
-  const rollupOf = (sid: string): "needs" | "failed" | undefined => {
+  /** A parent's ring speaks for its linked threads too: one that needs you or failed shows on it, and while one works it is not done (the roll-up). */
+  const rollupOf = (sid: string): "needs" | "failed" | "working" | undefined => {
     const k = kidsOf(sid).map((x) => standOf(x.sid));
-    return k.includes("needs") ? "needs" : k.includes("failed") ? "failed" : undefined;
+    return k.includes("needs") ? "needs" : k.includes("failed") ? "failed" : k.includes("working") ? "working" : undefined;
   };
   const chatMenu = (r: RecentSession): MenuItem[] => [
     // A linked thread from here, or out of its group (the research's creation flow: from a thread's menu; the link only groups).
@@ -2731,7 +2767,7 @@ function SessionsList({ p }: { p: SidebarProps }) {
     "recent",
     <div className="sb-recent-drop rounded-lg" data-idle-hidden={recentHidden || undefined} {...dropZone(null)}>
       <Group label={<><span className="sb-mark"><Icon name="chat" size={14} /></span><span className="sb-head-name">Recent</span></>} fold="recent" count={tops(unfiled).length} status={<GroupState working={unfiled.filter((c) => p.attention.working.has(c.sid)).length} />} drag={dragSection("recent")}>
-        {unfiled.length === 0 && !elsewhere ? <p className="sb-none">{isLocal() ? "Threads you start appear here." : "Sessions you start or join appear here."}</p> : ((n) => n.top.map((r) => n.row(r)))(nested(unfiled, (x, kid) => row(x, { kid }), p.activeSid, standOf))}
+        {unfiled.length === 0 && !elsewhere ? <p className="sb-none">{isLocal() ? "Threads you start appear here." : "Sessions you start or join appear here."}</p> : <CardRows rows={unfiled} row={(x, kid) => row(x, { kid })} active={p.activeSid} stand={standOf} first={100} />}
       </Group>
     </div>,
   );
@@ -3095,8 +3131,8 @@ function ChatRowView({
   onLink,
   rollup,
 }: {
-  /** Its linked threads' state that matters, on its own ring (the roll-up): one needs you, or failed. */
-  rollup?: "needs" | "failed" | undefined;
+  /** Its linked threads' state that matters, on its own ring (the roll-up): one needs you, failed, or works. */
+  rollup?: "needs" | "failed" | "working" | undefined;
   /** Another thread dropped on this row: it becomes a linked thread of this one (spec 31 phase 3; the link only groups threads). */
   onLink?: ((child: string) => void) | undefined;
   /** In a list of several projects (Needs you, Pinned, a filter): its own project's name, for its tile. */
@@ -3163,7 +3199,7 @@ function ChatRowView({
   const now = useNow(30_000);
   const quietRing = working && !needs && crewQuiet(crew, now) && working.heardAt ? quietFor(working.heardAt, now) : undefined;
   const short = !needs && waiting && stoppedShort(crew, working);
-  const state = needs || short || (waiting && !working) || rollup ? "needs" : working ? "working" : checking ? "checking" : "idle";
+  const state = needs || short || (waiting && !working) || (rollup && rollup !== "working") ? "needs" : working || rollup ? "working" : checking ? "checking" : "idle";
   // Checking: a clock that ticks each second, as Working's does.
   const tick = useNow(state === "checking" ? 1000 : 3_600_000);
   // Its agents finished while you were elsewhere, and you haven't opened it since (unread.ts).
@@ -3296,7 +3332,7 @@ function ChatRowView({
           sidebar he picked). New since you looked, or marked unread: its check solid and its name in semibold, with no dot of its own. */}
       <span className="sb-lead">
         {/* What it is on, or what it asks, in full on hover of its ring. */}
-        <SessionRing idleRing state={state} crew={crew} working={working} unread={unread} stopped={stopped || (!needs && rollup === "failed")} quiet={quietRing} title={needs ? `${stopped ? "" : "Needs you: "}${shortPaths(needs.detail ?? needs.text)}` : working ? workingTitle(working, crew) : state === "checking" && checking ? checkingTitle(checking) : undefined} />
+        <SessionRing idleRing state={state} crew={crew} working={working} unread={unread} stopped={stopped || (!needs && rollup === "failed")} quiet={quietRing} title={needs ? `${stopped ? "" : "Needs you: "}${shortPaths(needs.detail ?? needs.text)}` : working ? workingTitle(working, crew) : state === "working" ? LINKED_WORK : state === "checking" && checking ? checkingTitle(checking) : undefined} />
       </span>
       {renaming && !linkedFrom ? <InlineEdit className="sb-rename" value={label} onSave={onRename} onCancel={onCancelRename} caretAtEnd /> : <span className="dass-row-title">{label}{linkedFrom && <span className="sr-only">, from {linkedFrom}</span>}{unread && <span className="sr-only">, new since you looked</span>}{picked && <span className="sr-only">, selected</span>}</span>}
       {kid ? (

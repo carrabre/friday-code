@@ -1,3 +1,4 @@
+import { outgoingAsk } from "./outgoing-ask.js";
 import { ChevronRightIcon, MoonIcon, ShieldCheckIcon, ShieldIcon, ShieldXIcon } from "lucide-react";
 import { ENGINE_NAMES, MAIN_LANE, type SessionEvent } from "../../types.js";
 import { GO_AHEAD_WORDS } from "../../guardrails.js";
@@ -22,6 +23,7 @@ import { Notice, Stamp } from "./notices.js";
 import { answerRights, riskOf, runKey, useAllowRules } from "./diff-card.js";
 import { AskCard } from "./plan-queue.js";
 import { KitApprovalCard } from "./shared.js";
+import { useScreenPlace } from "./screen-place.js";
 
 // A crew mate's go-ahead card, its Expired state and the line after Always allow load where a crew mate asks, not with the session
 // screen: their rule words are a chunk of their own (mate-permission.tsx; test/client-bundle.test.ts).
@@ -290,6 +292,8 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
   const rules = useAllowRules(offerAlways);
   // Esc and ⌘↵ from the feed or an empty box too (useAskKeys); a crew mate's card has its own (MatePermission).
   const { card: cardEl, keys } = useAskKeys(waiting && may && !state.options.team);
+  // Using the screen: everything, or one app or window.
+  const place = useScreenPlace(ctx, lane, b.items, waiting && may && !!b.hostsOwn);
   // In the quick start panel Esc is the panel's (it collapses): the focused card never answers on it there.
   const escOff = useContext(AskEscOff);
   // Said yes to by Friday, its crew mate trusted with its kind (Teammate.trust): a receipt that says so, where the card was.
@@ -318,6 +322,7 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
   const answer = async (approve: boolean, task = false) => {
     if (approve && hostWait) return;
     setBusy(true);
+    if (approve && !(await place.commit())) return setBusy(false);
     const forTask = approve && task && b.scope === "commands";
     const text = approve ? (b.scope === "commands" ? (forTask ? "Yes, run it, and commands like it for the rest of this task." : "Yes, run it.") : "Yes, go ahead.") : "No, don't.";
     const r = await send(viaInstruct ? { type: "instruct", lane, text, approval: { id: b.id, approve, ...(forTask ? { task: true } : {}) }, quiet: true } : { type: "approval.answer", lane, id: b.id, approve, ...(forTask ? { task: true } : {}), quiet: true });
@@ -329,7 +334,7 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
   if (state.options.team)
     return (
       <Suspense fallback={null}>
-        <MatePermission ev={ev} ctx={ctx} who={who} waiting={waiting} may={may} hostWait={hostWait} busy={busy} answer={answer} />
+        <MatePermission ev={ev} ctx={ctx} who={who} waiting={waiting} may={may} hostWait={hostWait} busy={busy} answer={answer} place={place.row} />
       </Suspense>
     );
   const entries = always && rules ? b.items.map(rules.alwaysAllowEntry) : null;
@@ -358,7 +363,9 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
   keys.current = { yes: () => void (!hostWait && run()), no: () => void answer(false) };
   // The box names the rule it adds, as the allow list will hold it ("Always allow rm -rf build", "Always allow npm install …").
   const allowName = rules ? [...new Set(b.items.map(rules.alwaysAllowEntry))].map((a) => (a.endsWith("*") ? `${a.slice(0, -1).trim()} …` : a)).join(", ") : "";
-  const risk = b.scope === "commands" && !b.guard ? riskOf(b.items) : null;
+  // A mail or an event, whole (mailbox/outgoing.ts).
+  const out = outgoingAsk(b);
+  const risk = out ? out.chip : b.scope === "commands" && !b.guard ? riskOf(b.items) : null;
   // What it touches, under the command: the tool's own reason when it says more than the chip (audit CODE-21 A, Arun 2026-11-04:
   // not a sentence that says the kind again), else what a careful command means for you ("can't be brought back from here").
   const plain = b.scope === "commands" && !b.guard ? plainRisk(b.items) : null;
@@ -413,7 +420,12 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
       <div className="apv-head">
         <Icon name="shield" size={14} />
         {/* A teammate's go-ahead (guardrails.ts): which of the few things it asks before, as a tag, its reason under the item. */}
-        {b.guard ? (
+        {out ? (
+          <span>
+            {who} wants to {out.does}
+            {waiting && <WaitedFor since={ev.ts} />}
+          </span>
+        ) : b.guard ? (
           <span>
             {who} asks first <span className="apv-tag" data-guard={b.guard}>{GO_AHEAD_WORDS[b.guard]}</span>
           </span>
@@ -437,7 +449,8 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
         )}
       </div>
       {/* What will run, as a terminal shows it, and what it touches under it. */}
-      {!asked && (
+      {out && <pre className="ask-out" tabIndex={0}>{out.text}</pre>}
+      {!asked && !out && (
         <ul className="apv-items">
           {b.items.map((i) => (
             <li key={i}>
@@ -458,6 +471,7 @@ export function PermissionCard({ ev, ctx, docked = false }: { ev: Ev<"engine.app
       )}
       {note && <p className="apv-note">{note}</p>}
       {b.scope === "turn" && !b.live && <p className="apv-note">{b.tool ? ENGINE_NAMES[b.tool] : "This tool"} asks for the whole turn at once: a yes runs it again, able to change files and run commands.</p>}
+      {waiting && may && place.row}
       {waiting &&
         (may ? (
           <div className="apv-actions">

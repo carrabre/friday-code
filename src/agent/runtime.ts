@@ -29,6 +29,7 @@ import { ownLaneRun } from "../model-lane.js";
 import { isAuto, routeFriday, taskTier } from "../routing.js";
 import type { Learned } from "../route-learning.js";
 import type { AgentMesh } from "../agent-mesh.js";
+import { runnableQueue } from "../held.js";
 import { taskOwner } from "../own-plan.js";
 import { browserDriver } from "../browser-driver.js";
 import { CUT_SHORT } from "../steer-wait.js";
@@ -707,6 +708,8 @@ export class AgentRuntime {
       // An automated lane has no queue: being woken is what starts it, and it
       // finishes when its turn produces no tool calls.
       if (pending.length === 0 && run.status !== "running" && !automated) return;
+      // On hold, or stopped by a person, with nothing here that may start it (held.ts), as a coding tool's queue waits.
+      if (pending.length && run.status !== "running" && !runnableQueue(await this.store.events(sid), lane, pending).length) return;
 
       const guard: AppendGuard = { expectEpoch: epoch, lane };
       if (!startedAt) startedAt = runOf(state, lane).sinceSeq;

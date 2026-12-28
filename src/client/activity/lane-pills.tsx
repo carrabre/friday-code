@@ -606,12 +606,18 @@ export function useLaneChipReach(ctx: Ctx, lane: string): MenuReach | null {
 
 export type EffortProps = { state: SessionState; me: Member; lane: string; send: Send; notify: (m: string) => void };
 
+/** The levels of the model this lane's next turn runs on, and the one pinned: Auto when it isn't one of them. */
+function effortHere(state: SessionState, lane: string) {
+  const engine = state.engines[lane];
+  const levels = effortLevelsOf(engine, state.nextModels?.[lane] ?? engine?.model);
+  const pinned = state.efforts?.[lane];
+  return { engine, levels, now: pinned && levels.includes(pinned) ? pinned : null };
+}
+
 /** The effort menu's rows: Auto, then the levels this lane's tool takes. Null when it takes none (Cursor, Friday Code). */
 export function effortItems({ state, me, lane, send, notify }: EffortProps): MenuItem[] | null {
-  const engine = state.engines[lane];
-  const levels = effortLevelsOf(engine);
+  const { engine, levels, now } = effortHere(state, lane);
   if (!engine || !levels.length) return null;
-  const now = state.efforts?.[lane] ?? null;
   // Extra and Max are paid for by whoever's subscription runs the tool.
   const plan = engine.hostId === me.id ? "your" : `${engine.hostName.split(/\s+/)[0]}'s`;
   const set = async (effort: EngineEffort | null) => {
@@ -638,10 +644,8 @@ export function effortItems({ state, me, lane, send, notify }: EffortProps): Men
 /** The same choice for the agent picker's Effort column (AgentModelPicker): null when the tool takes none or this person can't steer the lane. */
 export function effortChoice(props: EffortProps): EffortChoice | null {
   const { state, me, lane, send, notify } = props;
-  const engine = state.engines[lane];
-  const levels = effortLevelsOf(engine);
+  const { engine, levels, now } = effortHere(state, lane);
   if (!engine || !levels.length || !canDriveLane(state, me.id, lane)) return null;
-  const now = state.efforts?.[lane] ?? null;
   const items = effortItems(props) ?? [];
   return {
     now,
@@ -666,7 +670,7 @@ export function effortChoice(props: EffortProps): EffortChoice | null {
 export function EffortPill(props: EffortProps) {
   const { state, me, lane } = props;
   if (!effortItems(props)) return null;
-  const now = state.efforts?.[lane];
+  const { now } = effortHere(state, lane);
   const text = `Effort · ${now ? ENGINE_EFFORT_INFO[now].label : "Auto"}`;
   if (!canDriveLane(state, me.id, lane)) {
     const who = Object.entries(state.members).filter(([id, m]) => !m.removed && canDriveLane(state, id, lane)).map(([, m]) => m.name);

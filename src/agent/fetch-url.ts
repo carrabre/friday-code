@@ -23,7 +23,7 @@ const MAX_HOPS = 4;
 const TIMEOUT_MS = 20_000;
 
 /** Anything that isn't the public internet. */
-function isPrivate(ip: string): boolean {
+export function isPrivate(ip: string): boolean {
   if (isIP(ip) === 6) {
     const v = ip.toLowerCase();
     if (v === "::1" || v === "::" ) return true;
@@ -67,7 +67,7 @@ const NO_NAME = "that host doesn't resolve";
  * TTL answered a public address to the check and 127.0.0.1 or 169.254.169.254 to the connection (2026-11-04 security review).
  * Every answer, not just the first: a name that resolves to one public and one private address is a rebinding attempt.
  */
-function checkedLookup(host: string, opts: dns.LookupOptions, cb: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void): void {
+export function checkedLookup(host: string, opts: dns.LookupOptions, cb: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void): void {
   dns.lookup(host, { ...opts, all: true }, (err, found) => {
     const all = (found ?? []) as LookupAddress[];
     if (err || !all.length) return cb(Object.assign(new Error(`${host}: ${NO_NAME}`), { code: "ENOTFOUND" }), "");

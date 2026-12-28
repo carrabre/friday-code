@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, EyeIcon, HandIcon, ZapIcon, FolderGit2Icon, PlusIcon, ShuffleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CalendarClockIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, EyeIcon, HandIcon, ZapIcon, FolderGit2Icon, PlusIcon, ShuffleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { EFFORT_LEVELS, ENGINE_MODEL_INFO, ENGINE_TOOLS, type EngineEffort, type EngineMode, type EngineTool } from "../types.js";
+import { ENGINE_MODEL_INFO, ENGINE_TOOLS, type EngineEffort, type EngineMode, type EngineTool } from "../types.js";
+import { effortLevelsNow } from "./EngineModelPill.js";
 import { canRoute } from "./RouteWhy.js";
 import { isLocal } from "./edition.js";
 import type { MateTool, TeammateView } from "../teammates.js";
@@ -86,15 +88,22 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
   const [account, setAccount] = useState(editing?.account ?? "");
   const [saved, setSaved] = useState(false);
   const [later, setLater] = useState("");
+  /** A Suggestion's routine switched off, kept so it can be switched on again. */
+  const [routineOff, setRoutineOff] = useState<CheckIn[]>([]);
+  const routine = checkins[0] ?? routineOff[0];
   const putCheckIn = (i: number, c: Partial<CheckIn>) => (setCheckErr(""), setCheckins((all) => all.map((x, j) => (j === i ? { ...x, ...c } : x))));
+  const pickModel = (x: MateTool, m: string) => {
+    pickTool(x);
+    setModel(m);
+    // A level is its model's: one the picked model doesn't have goes back to Auto.
+    if (x !== "friday" && effort && !effortLevelsNow(x, m)?.includes(effort)) setEffort(null);
+  };
   const pickTool = (x: MateTool) => {
     setTool(x);
     // On its own model there is no level, backup or tool's model to keep: the picker gives the model (TeammatePicker).
     if (x === "friday") return setEffort(null);
     // Its backup can't be the tool it now runs on: back to automatic.
     if (backup === x) setBackup("");
-    // A level is its tool's: another tool that doesn't take it starts on Auto.
-    if (effort && !(EFFORT_LEVELS[x] ?? []).includes(effort)) setEffort(null);
     // A model is its tool's own: another tool starts on routing, or its own default.
     if (!ENGINE_MODEL_INFO[x].some((m) => m.id === model)) setModel(canRoute(x) ? "auto" : "");
   };
@@ -238,6 +247,7 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
     templateRole.current = r.role;
     setRole(r.role);
     setMode(r.mode);
+    setRoutineOff([]);
     setCheckins(r.checkin ? [{ id: `c${Date.now().toString(36)}`, text: r.checkin, every: r.every ?? "weekdays", at: "09:00", days: r.days ?? [], tz: zone }] : []);
     // A name a template gave follows the next template too; one the person typed stays (2026-10-28 QA: QA then Lead kept "Vera").
     if (!name.trim() || name === templateName.current) setName((templateName.current = freeName(r.names)));
@@ -322,7 +332,7 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
         {/* Its own class: "tm-runs" is the activity list's tray, and drew a box around the picker (Arun, 2026-10-28: "look for
             like the little details and designs too like that agent box thing"). */}
         <div className="tm-runs-on">
-          <TeammatePicker identity={identity} tool={tool} model={model} effort={effort} onEffort={setEffort} onChange={(t, m) => (pickTool(t), setModel(m))} {...(isLocal() ? {} : { runsOn: machine })} />
+          <TeammatePicker identity={identity} tool={tool} model={model} effort={effort} onEffort={setEffort} onChange={pickModel} {...(isLocal() ? {} : { runsOn: machine })} />
         </div>
         {/* On one of the person's own models: Friday Code runs it, with no tool's model, effort or backup to set. */}
         {tool === "friday" ? (
@@ -587,15 +597,6 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
         <label className="nag-field nag-job">
           <span>What do you want done?</span>
           <Textarea autoFocus value={role} maxLength={4000} rows={3} placeholder="e.g. Every morning, sum up new GitHub issues" onChange={(e) => setRole(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), e.currentTarget.form?.requestSubmit())} />
-          {/* A Suggestion's routine is said, with a way to leave it off: it was added without a word (crew-34). */}
-          {!editing && checkins.length > 0 && (
-            <span className="tm-undo" role="status">
-              It also runs {describeCheckIn(checkins[0]!)}: {checkins[0]!.text}{" "}
-              <button type="button" className="tm-undo-btn" onClick={() => setCheckins([])}>
-                Leave that off
-              </button>
-            </span>
-          )}
           {typedRole !== null && role === templateRole.current && (
             <span className="tm-undo" role="status">
               The suggestion took the place of your words.{" "}
@@ -621,6 +622,17 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
               </span>
             )}
           </p>
+        )}
+        {/* A Suggestion's routine is said, with a way to leave it off: it was added without a word (crew-34). */}
+        {!editing && routine && (
+          <div className="nag-who nag-routine" data-off={checkins.length ? undefined : ""}>
+            <CalendarClockIcon className="size-4" aria-hidden="true" />
+            <span className="nag-routine-say">
+              <b>{describeCheckIn(routine).replace(/^./, (x) => x.toUpperCase())}</b>
+              <small>{routine.text}</small>
+            </span>
+            <Switch checked={checkins.length > 0} aria-label="Run this routine" onCheckedChange={(on) => (on ? (setCheckins(routineOff), setRoutineOff([])) : (setRoutineOff(checkins), setCheckins([])))} />
+          </div>
         )}
         <div className="nag-who">
           <Robot seed={look} size={32} status="idle" />
@@ -653,7 +665,7 @@ export function TeammateForm({ identity, editing, onClose = () => {}, inline, on
             </div>
             <div className="nag-row">
               <span>Model</span>
-              <TeammatePicker identity={identity} tool={tool} model={model} effort={effort} onEffort={setEffort} onChange={(t, m) => (pickTool(t), setModel(m))} {...(isLocal() ? {} : { runsOn: machine })} />
+              <TeammatePicker identity={identity} tool={tool} model={model} effort={effort} onEffort={setEffort} onChange={pickModel} {...(isLocal() ? {} : { runsOn: machine })} />
             </div>
             {/* Where it works: a project you worked in lately, or a folder of its own (fix 8). Changed later in its profile's Where it works. */}
             {recentHere.length > 0 && (

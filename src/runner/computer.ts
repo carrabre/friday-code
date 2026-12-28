@@ -5,6 +5,10 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { MeshAnswer } from "./friday-mcp.js";
+import type { Place } from "../screen-place.js";
+import { lockHere } from "./apart.js";
+import { screenLockedNow, screenSettingFile } from "./screen-setting.js";
+import { heldTo, placeWindow } from "./screen-windows.js";
 
 /**
  * Computer use for every agent and crew teammate, on macOS, Windows and Linux (Arun, 2026-11-05: "lets look into allowing computer
@@ -93,6 +97,8 @@ export type ComputerEvent =
 export interface ComputerWho {
   lane: string;
   name: string | null;
+  /** The one app or window the person let it use (screen-place.ts); none is everything. */
+  place?: Place | null;
 }
 
 const listeners = new Set<(e: ComputerEvent) => void>();
@@ -158,7 +164,7 @@ function listenControl(): void {
 // ── whether it's on, on this computer ───────────────────────────────────────────────────────────────────────────────────────
 
 const stateDir = () => process.env.FRIDAY_STATE_DIR || path.join(homedir(), ".friday");
-const settingFile = () => path.join(stateDir(), "computer-use.json");
+const settingFile = screenSettingFile;
 
 /** Whether agents may use this computer's screen, mouse and keyboard: its owner's choice, off until made. */
 export async function computerUseOn(): Promise<boolean> {
@@ -182,11 +188,11 @@ export async function computerUseFull(): Promise<boolean> {
   }
 }
 
-/** On or off, and whether it asks first (`full` absent: as it was). */
-export async function setComputerUse(on: boolean, full?: boolean): Promise<void> {
+/** On or off, whether it asks first and whether it is locked while off (each absent: as it was). */
+export async function setComputerUse(on: boolean, full?: boolean, locked?: boolean): Promise<void> {
   await mkdir(stateDir(), { recursive: true });
-  const keep = full ?? (await readFile(settingFile(), "utf8").then((t) => (JSON.parse(t) as { full?: unknown }).full === true, () => false));
-  await writeFile(settingFile(), JSON.stringify({ on, full: keep, at: Date.now() }, null, 2));
+  const was = await readFile(settingFile(), "utf8").then((t) => JSON.parse(t) as { full?: unknown; locked?: unknown }, () => ({}) as { full?: unknown; locked?: unknown });
+  await writeFile(settingFile(), JSON.stringify({ on, full: full ?? was.full === true, locked: locked ?? was.locked === true, at: Date.now() }, null, 2));
 }
 
 // ── the screen ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -220,7 +226,8 @@ const viaDesktop = () => process.env.FRIDAY_SCREEN === "1" && typeof process.sen
 
 /** The desktop app's side, when this runner runs in its own process (the open-source app): asked directly, no channel. */
 export interface ScreenDriver {
-  capture(maxWidth: number): Promise<Record<string, unknown>>;
+  /** `window`: only that one (macOS's window number), said back as `window` in the answer; an older driver doesn't, and drew everything. */
+  capture(maxWidth: number, window?: number): Promise<Record<string, unknown>>;
   using(key: string, name: string | null): void;
   /** The agent's mouse is about to act, or has: the bar lets clicks through meanwhile, so it never takes one meant for the
    *  window under it (the agent can't see it: it's kept out of its screenshots). */
@@ -238,7 +245,7 @@ export function setScreenDriver(d: ScreenDriver | null): void {
 const hasDesktop = () => !!driver || viaDesktop();
 /** One ask of the desktop app, whichever way it is reached. */
 function desk(kind: "screen.capture" | "screen.status" | "screen.allow", body: Record<string, unknown>, ms?: number): Promise<Record<string, unknown>> {
-  if (driver) return kind === "screen.capture" ? driver.capture(Number(body.maxWidth) || MAX_W) : kind === "screen.status" ? driver.status() : driver.allow();
+  if (driver) return kind === "screen.capture" ? driver.capture(Number(body.maxWidth) || MAX_W, typeof body.window === "number" ? body.window : undefined) : kind === "screen.status" ? driver.status() : driver.allow();
   return desktopAsk(kind, body, ms);
 }
 
@@ -298,10 +305,34 @@ export function onStopAsked(fn: (lane: string) => void): () => void {
 const fake = () => process.env.FRIDAY_COMPUTER_FAKE || "";
 const BLANK = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-export async function screenshot(): Promise<Screen | { error: string }> {
+export async function screenshot(place?: Place | null): Promise<Screen | { error: string }> {
   const at = Date.now();
-  const s = await capture();
+  const s = place ? await captureWindow(place) : await capture();
   return "data" in s ? { ...s, at } : s;
+}
+
+/** The one window an agent is held to (screen-place.ts), and where it is now. Never more than it: a picture that may be is dropped. */
+async function captureWindow(place: Place): Promise<Screen | { error: string }> {
+  const w = await placeWindow(place);
+  if ("error" in w) return w;
+  if (fake()) return { data: BLANK, mimeType: "image/png", width: w.bounds.width, height: w.bounds.height, bounds: w.bounds };
+  const r = hasDesktop() ? await desk("screen.capture", { maxWidth: MAX_W, window: w.id }) : {};
+  if (typeof r.data === "string" && r.window === w.id) return { ...(r as unknown as Screen), bounds: w.bounds };
+  if (/Screen Recording/.test(String(r.error ?? ""))) return { error: String(r.error) };
+  // An older desktop app, or a menu, which it doesn't list: the system's own picture of that one window.
+  const dir = path.join(tmpdir(), `friday-screen-${process.pid}`);
+  const file = path.join(dir, `${randomUUID()}.jpg`);
+  try {
+    await mkdir(dir, { recursive: true });
+    const shot = await run("screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]);
+    if (shot.code !== 0) return { error: "Its window couldn't be pictured." };
+    if ((await imageSize(file)).width > MAX_W) await run("sips", ["--resampleWidth", String(MAX_W), "-s", "formatOptions", "80", file]);
+    return { data: (await readFile(file)).toString("base64"), mimeType: "image/jpeg", ...(await imageSize(file)), bounds: w.bounds };
+  } catch {
+    return { error: "Its window couldn't be pictured." };
+  } finally {
+    await rm(file, { force: true }).catch(() => {});
+  }
 }
 
 async function capture(): Promise<Screen | { error: string }> {
@@ -1014,7 +1045,7 @@ async function waitForPerson(last: Screen | null, signal: AbortSignal | undefine
   emit({ type: "resumed", lane: who.lane, ts: Date.now() });
   if (how === "stopped") return { answer: { output: "Stopped.", isError: true }, screen: last };
   if (how === "busy") return { answer: { output: `The person is using the computer, so nothing was done. Wait a little and try again, or ask them in the chat.`, isError: true }, screen: last };
-  const s = await screenshot();
+  const s = await screenshot(who.place);
   if ("error" in s) return { answer: { output: `${why}, so nothing was done, and the screen couldn't be seen after: ${s.error}`, isError: true }, screen: null };
   if (!strict && last && s.data === last.data) return null;
   return {
@@ -1082,12 +1113,14 @@ async function actSteps(a: ComputerAct, last: Screen | null, signal: AbortSignal
   const pointing = a.action !== "screenshot" && a.action !== "wait" && a.action !== "type" && a.action !== "key";
   if (pointing && !ref) {
     // Points mean nothing before a screenshot: nothing is done, and the agent is shown the screen to give them against.
-    const s = await screenshot();
+    const s = await screenshot(who.place);
     if ("error" in s) return { answer: { output: s.error, isError: true }, screen: null };
     return { answer: { content: [{ type: "image", data: s.data, mimeType: s.mimeType }, { type: "text", text: `Nothing done yet: this is the screen to give points against, ${s.width}×${s.height} pixels. Ask again with x and y in it.` }] }, screen: s };
   }
   const ops = opsFor(a, (x, y) => (ref ? toScreen(ref, x, y) : { x, y }));
   if (typeof ops === "string") return { answer: { output: ops, isError: true }, screen: last };
+  // A scroll with no point goes wherever the mouse was left: in its own window, for one held to it.
+  if (who.place && a.action === "scroll" && !ops.some((o) => o.t === "move") && ref) ops.unshift({ t: "move", ...toScreen(ref, ref.width / 2, ref.height / 2) });
   const input = ops.some((o) => o.t !== "pause");
   if (input && !(await macInputOk()))
     return { answer: { output: "macOS isn't letting Friday use the mouse and keyboard: allow Friday under System Settings › Privacy & Security › Accessibility, then try again.", isError: true }, screen: last };
@@ -1113,6 +1146,9 @@ async function actSteps(a: ComputerAct, last: Screen | null, signal: AbortSignal
     acting();
     emit({ type: "act", id, lane: who.lane, name: who.name, action: a.action, ...(at ? { at } : {}), ...(a.action === "drag" && moves.length > 1 ? { to: moves.at(-1)! } : {}), label: labelFor(a), click: ops.some((o) => o.t === "click" || o.t === "down"), ts: Date.now() });
   }
+  // Held to one app or window: looked at as the last thing before it goes (screen-place.ts).
+  const no = input && who.place ? await heldTo(who.place, ops, last?.bounds ?? null) : null;
+  if (no) return { answer: { output: no, isError: true }, screen: last };
   const t1 = Date.now();
   const mouse = ops.some((o) => o.t === "move" || o.t === "down" || o.t === "click" || o.t === "scroll");
   if (mouse) sayActing(true);
@@ -1129,7 +1165,7 @@ async function actSteps(a: ComputerAct, last: Screen | null, signal: AbortSignal
   if (SETTLE_MS[a.action]) await new Promise((r) => setTimeout(r, SETTLE_MS[a.action]));
   if (signal?.aborted) return { answer: { output: "Stopped.", isError: true }, screen: last };
   const t3 = Date.now();
-  const s = await screenshot();
+  const s = await screenshot(who.place);
   const t4 = Date.now();
   timings.push({ action: a.action, waitMs, doMs: t2 - t1, settleMs: t3 - t2, shotMs: t4 - t3, totalMs: t4 - t0 });
   if (timings.length > 50) timings.shift();
@@ -1154,6 +1190,8 @@ export interface ComputerStatus {
   needs: string[];
   /** macOS: a press opens the system's prompts and settings for what is missing (computerAllow). */
   canAllow: boolean;
+  /** "Lock the screen" (apart.ts), while the switch is off: null where this computer has no such lock. On, it always shows, to be turned off. */
+  locked: boolean | null;
 }
 
 const has = (cmd: string) => run(process.platform === "win32" ? "where" : "which", [cmd]).then((r) => r.code === 0, () => false);
@@ -1181,7 +1219,7 @@ export async function computerStatus(): Promise<ComputerStatus> {
       if (!any.some(Boolean)) needs.push("Install a screenshot tool (sudo apt install imagemagick), so agents can see the screen.");
     }
   }
-  return { on, full: on && (await computerUseFull()), os, needs, canAllow };
+  return { on, full: on && (await computerUseFull()), os, needs, canAllow, locked: screenLockedNow() || ((await lockHere()) ? false : null) };
 }
 
 /** macOS: the system's prompts for what is missing, and its settings opened there. */

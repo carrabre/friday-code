@@ -7,7 +7,7 @@ import { NEEDS_CHANGED, withCode } from "./Attention.js";
 import { api } from "./api.js";
 import { EngineMark, FridayMark } from "./BrandMarks.js";
 import { Avatar, Icon } from "./icons.js";
-import { teamCards, teamFace } from "./Teammates.js";
+import { mateOn, teamCards, teamFace } from "./Teammates.js";
 import { PresenceRing, useNow, type Presence, tickEvery } from "./presence.js";
 import { askCard } from "./card-ask.js";
 import { Shine } from "./shine.js";
@@ -456,7 +456,10 @@ function NeedQuestion({ text }: { text: string }) {
 export function NeedCard({ need, card, busy, error, solo, onAnswer, onOpen, onDismiss }: { need: Need; card?: BoardCard; busy: boolean; error: string; solo: boolean; onAnswer: (value: string, edited?: boolean, always?: boolean) => void; onOpen: () => void; /** Off this list without an answer (Arun, 2026-12-02: "be able to dimiss needs you too"). */ onDismiss?: () => void; }) {
   const [replying, setReplying] = useState(false);
   const [draft, setDraft] = useState("");
-  const agent = card ? (solo ? card.agent.replace(/^[^']+'s /, "") : card.agent) : need.who;
+  // In a crew room, the mate that asks: the session's card stands for whoever leads it.
+  const at = { sid: need.where.sid ?? "", lane: need.id.split("~")[1] ?? "" };
+  const face = teamFace(at);
+  const agent = (face && mateOn(at.lane)?.name) || (card ? (solo ? card.agent.replace(/^[^']+'s /, "") : card.agent) : need.who);
   const first = firstChoice(need);
   const choices = need.choices.length > 4 || need.asks?.length ? [] : need.choices;
   const goAhead = need.kind === "approval" && choices.some((c) => c.value === "no") && choices.some((c) => c.value === "yes");
@@ -488,7 +491,7 @@ export function NeedCard({ need, card, busy, error, solo, onAnswer, onOpen, onDi
       }}
     >
       <div className="bd-need-who">
-        {card ? <Mark card={card} /> : <span className="board-mark"><PresenceRing state="needs" size={24} square><span className="sb-mark-disc"><Icon name="agent" size={13} /></span></PresenceRing></span>}
+        {face ? <span className="board-mark">{face}</span> : card ? <Mark card={card} /> : <span className="board-mark"><PresenceRing state="needs" size={24} square><span className="sb-mark-disc"><Icon name="agent" size={13} /></span></PresenceRing></span>}
         {/* Who asks, then from which piece of work (Approval Gates' requester row: "Growth agent · Message · just now"). */}
         <span className="bd-need-agent">{agent}</span>
         <span aria-hidden>·</span>
@@ -504,7 +507,7 @@ export function NeedCard({ need, card, busy, error, solo, onAnswer, onOpen, onDi
           <Badge tone="warning">{holds[0]!.toUpperCase() + holds.slice(1)}</Badge>
         ) : null}
         {onDismiss && (
-          <button type="button" className="bd-need-dismiss" aria-label="Dismiss" title={need.kind === "decision" ? "Dismiss: not a decision for you" : "Dismiss: off this list; the agent still waits in its chat"} disabled={busy} onClick={onDismiss}>
+          <button type="button" className="bd-need-dismiss" aria-label="Dismiss" title={need.kind === "decision" ? "Dismiss: not a decision for you" : need.live ? "Off this list; the agent still waits in its chat" : "Dismiss: nothing is sent to the agent"} disabled={busy} onClick={onDismiss}>
             <XIcon className="size-3.5" aria-hidden />
           </button>
         )}
@@ -558,7 +561,7 @@ export function NeedCard({ need, card, busy, error, solo, onAnswer, onOpen, onDi
             </Button>
           </div>
         </div>
-      ) : (
+      ) : need.kind === "decision" && choices.length > 0 && !need.free && !card?.branch ? null : (
         <div className="bd-need-foot">
           {offerAlways ? (
             <Checkbox className="bd-need-always" label="Always allow" checked={always} disabled={busy} title={`From now on run ${allowSaid} without asking`} onChange={(e) => setAlways(e.currentTarget.checked)} />
@@ -655,12 +658,12 @@ export function Board({ identity, recents, projects, onOpen: openAgents, onNew, 
     const t = setTimeout(() => setSaid(""), 4000);
     return () => clearTimeout(t);
   }, [said]);
-  // Dismissed: off the list and every count at once; a decision in prose is put aside in its session too (needs-you.ts dismiss).
+  // Dismissed: off the list and every count at once, and out of its session too, unless its tool stands still on it (needs-you.ts drop).
   const dismissNeed = async (n: Need) => {
     setGone((g) => new Set(g).add(n.id));
     try {
-      await api(identity, "/api/needs-you/dismiss", { method: "POST", body: JSON.stringify({ id: n.id }) });
-      setSaid(n.kind === "decision" ? "Dismissed" : `Dismissed: ${n.who} still waits in its chat`);
+      await api(identity, "/api/needs-you/dismiss", { method: "POST", body: JSON.stringify({ id: n.id, drop: true }) });
+      setSaid(n.live ? `Off this list: ${n.who} still waits in its chat` : "Dismissed");
     } catch {
       setGone((g) => (g.delete(n.id), new Set(g)));
       setNeedError({ id: n.id, text: "Couldn't dismiss it. Try again." });

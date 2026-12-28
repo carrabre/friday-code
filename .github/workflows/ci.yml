@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # next: what the coming release will be, checked before release day (npm run oss:publish -- --check).
+    branches: [main, next]
   pull_request:
 
 permissions:
@@ -16,6 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Each system's tests over three machines: in one, the Mac took 18 minutes.
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -31,5 +34,6 @@ jobs:
         # On the Mac, temporary folders under the runner's own work folder: Fridays started from /var/folders took over a minute to
         # answer there. Elsewhere TMPDIR stays as the runner has it (empty is unset to Node).
         env:
-          FRIDAY_TEST_RUN_MIN: "50"
+          FRIDAY_TEST_RUN_MIN: "30"
+          FRIDAY_TEST_SHARD: ${{ matrix.part }}/3
           TMPDIR: ${{ runner.os == 'macOS' && runner.temp || '' }}

@@ -13,6 +13,7 @@ import { mergeHeld, type Held } from "../src/plan-scheduler.js";
 process.env.FRIDAY_MINE = "1";
 process.env.FRIDAY_TEAMMATES_DRY = "1";
 process.env.FRIDAY_NO_TELEMETRY = "1";
+process.env.FRIDAY_HELD_EVERY_MS = "50";
 
 async function rig(t: TestContext, names = ["Ivy"]) {
   const home = await mkdtemp(path.join(tmpdir(), "friday-probe-"));
@@ -119,4 +120,24 @@ test("a routine due while Friday was closed is caught up at the next start and s
   const asks = (await r.app.store.events(r.sid)).filter((e) => e.body.type === "instruction" && e.body.text.startsWith("[Check-in]"));
   assert.equal(asks.length, 1, "the 09:00 run is caught up");
   assert.match((asks[0]!.body as { text: string }).text, /missed|while|closed|asleep/i);
+});
+
+test("held work that fails as it is started goes back on the list, not lost", async (t) => {
+  const r = await rig(t);
+  const append = r.app.store.append.bind(r.app.store);
+  let failed = 0;
+  r.app.store.append = (async (sid: string, by: never, body: { type: string; text?: string }, more: never) => {
+    if (body.type === "instruction" && body.text === "[Goal] Look" && !failed++) throw new Error("disk full");
+    return append(sid, by, body as never, more);
+  }) as never;
+  const held = { mate: r.mates.Ivy!.id, kind: "goal", id: "g", name: "Ivy", tool: "claude", title: "Goal", urgent: false, until: Date.now() - 1, line: "", ask: "[Goal] Look", at: 0 };
+  await r.kv.redis.hset("friday:crew-held", `${held.mate}:goal:g`, JSON.stringify(held));
+  const row = async () => JSON.parse((await r.kv.redis.hget("friday:crew-held", `${held.mate}:goal:g`)) ?? "null") as Held | null;
+  for (let i = 0; i < 60 && !(await row())?.tries; i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal((await row())?.tries, 1);
+  await r.kv.redis.hset("friday:crew-held", `${held.mate}:goal:g`, JSON.stringify({ ...(await row())!, until: Date.now() - 1 }));
+  const sent = async () => (await r.app.store.events(r.sid)).filter((e) => e.body.type === "instruction" && e.body.text === "[Goal] Look").length;
+  for (let i = 0; i < 60 && !(await sent()); i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(await sent(), 1);
+  assert.equal(await row(), null);
 });

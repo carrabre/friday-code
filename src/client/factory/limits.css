@@ -1,0 +1,83 @@
+/* The Factory's Rules tab (spec 36). Every class starts with fc-limits. */
+.fc-limits { padding: 22px 28px; container: fc-limits / inline-size; }
+.fc-limits-card { min-width: 0; padding: 14px 16px; border-radius: var(--r-lg); background: var(--card); box-shadow: 0 0 0 1px var(--border); }
+.fc-limits-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin-bottom: 16px; }
+.fc-limits-ask > div:first-child { min-width: 0; }
+.fc-limits-ask h2 { margin: 0; font: 600 20px/28px var(--font); letter-spacing: -.01em; }
+.fc-limits-ask p { margin: 2px 0 0; color: var(--text-muted); font-size: 14px; line-height: 22px; }
+.fc-limits-gate { padding: 26px 24px; }
+.fc-limits-gate > div { container-type: inline-size; }
+.fc-limits-card h2 { margin: 0 0 10px; font: 500 13px/20px var(--font); }
+.fc-limits-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+.fc-limits-row > div:first-child:not(.ui-swc) { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; }
+.fc-limits-row > div:not(.ui-swc) > span { min-width: 0; }
+.fc-limits-row > .ui-swc .ui-swc__row { align-items: center; min-height: 32px; }
+.fc-limits-error { margin: 0 0 6px; color: var(--red); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.fc-limits-tiles ~ div > .fc-limits-error { margin: 8px 0 0; }
+.fc-limits-rest > .fc-limits-error { grid-column: 1 / -1; }
+.fc-limits-hint { margin: 0 0 6px; color: var(--text-muted); font-size: 12px; line-height: 16px; }
+.fc-limits > .fc-limits-error { margin-bottom: 12px; }
+.fc-limits-row :is(.ui-selc, .ui-nmic) { flex: none; max-width: 62%; }
+.fc-limits-row .ui-selc__trigger { font-weight: 500; }
+
+/* − 3 +, as drawn: the kit's two buttons stand on either side of the number. */
+.fc-limits-number .ui-nmic__box { gap: 0; padding: 0 3px; }
+.fc-limits-number .ui-nmic__steps { display: contents; }
+.fc-limits-number .ui-nmic__step:first-child { order: -1; }
+.fc-limits-number .ui-nmic__input { min-width: 0; font-weight: 500; text-align: center; }
+.fc-limits-number .ui-nmic__affix { color: inherit; font-weight: 500; }
+.fc-limits-number .ui-nmic__step { margin: 0 3px; }
+.fc-limits-number .ui-nmic__step svg { width: 12px; height: 12px; }
+
+.fc-limits-label { flex: none; width: 150px; }
+.fc-limits-label .ui-tfc__affix { flex: none; overflow: visible; }
+.fc-limits-label .ui-tfc__input { font-weight: 500; }
+
+/* What is always asked about: amber is what comes to the person. */
+.fc-limits-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fc-limits-tile { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 11px; border: 0; border-radius: 10px; background: none; box-shadow: 0 0 0 1px var(--border); color: var(--text-muted); font: 500 13px/20px var(--font); text-align: left; cursor: pointer; transition: background-color .14s ease, box-shadow .14s ease, color .14s ease; }
+.fc-limits-tile > span { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--aui-subtle); color: var(--text-muted); }
+.fc-limits-tile:hover { box-shadow: 0 0 0 1px var(--border-strong); }
+.fc-limits-tile[aria-checked="true"] { background: color-mix(in srgb, var(--amber) 6%, var(--card)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 32%, var(--border)); color: var(--ink); }
+.fc-limits-tile[aria-checked="true"]:hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 50%, var(--border)); }
+.fc-limits-tile[aria-checked="true"] > span { background: color-mix(in srgb, var(--amber) 15%, transparent); color: var(--amber); }
+:is(.fc-limits-tile, .fc-limits-more):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* The week: how much is used, and the mark where it stops, both on one bar. */
+.fc-limits-stop { margin: 10px 0 14px; }
+.fc-limits-stop > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.fc-limits-stop small { margin-left: auto; color: var(--text-muted); font-size: 13px; }
+.fc-limits-stop .ui-nmic__steps { display: none; }
+.fc-limits-stop .ui-nmic__box { gap: 1px; padding: 0 7px; }
+.fc-limits-stop :is(.ui-nmic__input, .ui-nmic__affix) { color: inherit; font-weight: 500; }
+.fc-limits-week { position: relative; height: 8px; margin-top: 12px; border-radius: 4px; background: var(--hover-strong); }
+.fc-limits-week i { display: block; height: 100%; border-radius: 4px; background: var(--acc); }
+.fc-limits-week b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); pointer-events: none; }
+.fc-limits-week input { position: absolute; z-index: 1; left: -12px; top: -10px; width: calc(100% + 24px); height: 28px; margin: 0; padding: 0; background: none; -webkit-appearance: none; appearance: none; outline: none; cursor: pointer; touch-action: pan-y; }
+.fc-limits-week input::-webkit-slider-runnable-track { height: 100%; background: none; }
+.fc-limits-week input::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 100%; border: 0; background: none; box-shadow: none; cursor: ew-resize; }
+.fc-limits-week input::-moz-range-track { background: none; }
+.fc-limits-week input::-moz-range-thumb { width: 24px; height: 100%; border: 0; background: none; cursor: ew-resize; }
+.fc-limits-week input:focus-visible + b { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.fc-limits-more { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; margin-top: 14px; padding: 0 2px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: 400 13px/20px var(--font); cursor: pointer; }
+.fc-limits-more svg { flex: none; color: var(--text-muted); transition: transform .16s ease; }
+.fc-limits-more[aria-expanded="true"] svg { transform: rotate(90deg); }
+.fc-limits-rest { margin-top: 8px; }
+.fc-limits-rest:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 40px; }
+.fc-limits-rest > .ui-btnc, .fc-limits-rest > button { grid-column: 1 / -1; justify-self: start; margin: 4px 0 0 -8px; }
+
+/* Your own folders and files, each a chip on the card itself, and the field a dashed one after them. */
+.fc-limits-paths { margin-top: 8px; }
+.fc-limits-paths .ui-tagc__box { gap: 6px; max-height: none; padding: 1px; overflow: visible; background: none; box-shadow: none !important; }
+.fc-limits-paths .ui-tagc__chip { height: 26px; padding: 0 4px 0 9px; border-radius: 7px; background: var(--card); box-shadow: 0 0 0 1px var(--border); font: 500 12px/16px var(--font); }
+.fc-limits-paths .ui-tagc__text::before { content: ""; display: inline-block; width: 13px; height: 13px; margin-right: 6px; vertical-align: -2px; background: var(--text-muted); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.fc-limits-paths .ui-tagc__box { position: relative; }
+.fc-limits-paths .ui-tagc__input { flex: 1 0 100%; box-sizing: border-box; height: 42px; padding: 0 12px 0 34px; border: 1px dashed var(--border-strong); border-radius: 10px; font-size: 13px; }
+.fc-limits-paths .ui-tagc__input::placeholder { color: var(--text-muted); }
+.fc-limits-paths .ui-tagc__input:focus { border-style: solid; border-color: var(--border-focus); }
+.fc-limits-paths .ui-tagc__box::after { content: ""; position: absolute; left: 13px; bottom: 15px; width: 13px; height: 13px; background: var(--text-muted); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E") center / contain no-repeat; pointer-events: none; }
+
+@container fc-limits (max-width: 1000px) { .fc-limits-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .fc-limits-cards > :last-child { grid-column: 1 / -1; } }
+@container fc-limits (max-width: 640px) { :is(.fc-limits-cards, .fc-limits-rest:not([hidden])) { grid-template-columns: minmax(0, 1fr); } .fc-limits-gate { padding: 14px; } }
+@media (max-width: 520px) { .fc-limits { padding: 14px; } }

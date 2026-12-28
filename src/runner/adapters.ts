@@ -1,4 +1,5 @@
 import { policyFlagged } from "../limit-reset.js";
+import { codexCantSandbox } from "./screen-setting.js";
 import { picturesIn, withoutPictures, type Picture } from "./tool-pictures.js";
 import { noteClaudeEvent } from "./limits.js";
 import { acpSignInState, wasProven } from "./acp-signin.js";
@@ -7,13 +8,14 @@ import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { devNull, homedir } from "node:os";
 import path from "node:path";
-import { codexEffort, ENGINE_EFFORTS, ENGINE_NAMES, TOOL_MODES, type AgentTaskStatus, type EngineEffort, type EngineMode, type EngineTool, type ToolCall } from "../types.js";
+import { codexEffort, ENGINE_EFFORTS, ENGINE_NAMES, TOOL_MODES, type AgentTaskStatus, type EffortsByModel, type EngineEffort, type EngineMode, type EngineTool, type ToolCall } from "../types.js";
 import { testFailedInChain } from "../receipt.js";
-import { artifactAct, artifactDraft, draftingFiles, draftingWords, runWords, type ArtifactDraft } from "../step-words.js";
+import { artifactAct, artifactDraft, draftingFiles, draftingWords, LIVE_WORDS, runWords, type ArtifactDraft } from "../step-words.js";
 import { withDraftParts } from "../live-draft.js";
 import { contains } from "../folder-key.js";
 import { execCli, noteBackground } from "./spawn-cli.js";
 import { accountEnv } from "./accounts.js";
+import { claudeSettings } from "./claude-settings.js";
 import { localEdition } from "../local-edition.js";
 import { mcpForAgent, type AcpMcpServer } from "./mcp-servers.js";
 import { reviewTarget } from "./tool-commands.js";
@@ -22,12 +24,13 @@ import { ampConfig, claudeConfig, codexConfig, type FridayMcp } from "./friday-m
 import { ampMountFile } from "./connections.js";
 import { kiloEnv } from "./kilo-mode.js";
 import { openCodeEnv, openCodeUnheld, type OpenCodeStart } from "./opencode-mode.js";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { headTail } from "./output-keep.js";
 import { codexAnswers, codexQuestions, NOBODY_ANSWERED } from "../live-question.js";
 import type { Ask } from "../ask-parse.js";
+import type { ScreenWay } from "./screen-way.js";
 
 /**
  * Adapters for the coding CLIs people already have: Claude Code, Codex and
@@ -60,7 +63,7 @@ export function artDelta(d: { tool: string; json: string; said: string; typed?: 
 export const COMPACTING_WORDS = "Compacting its context";
 
 export type AdapterOut =
-  | { kind: "session"; id: string }
+  | { kind: "session"; id: string; /** The MCP servers it has connected (Claude Code, light-start.ts). */ servers?: string[] }
   /** Its conversation compacted, by itself or by /compact (Claude Code's compact_boundary, Codex's contextCompaction): a line in the room. */
   | { kind: "compacted"; before?: number; auto?: boolean }
   /** "tool": a step it is still writing out, said in words (step-words.ts draftingWords); each replaces the last, never joined. */
@@ -78,7 +81,7 @@ export type AdapterOut =
    */
   | { kind: "blocked"; scope: "commands" | "turn"; items: string[] }
   /** The tool is waiting, mid-turn, for a person to say whether it may use `tool` with `input` (see TurnSpec.ask). */
-  | { kind: "ask"; requestId: string; tool: string; input: Record<string, unknown>; why?: string; /** How to answer, for a tool that is answered through its parser (ACP). */ reply?: (allow: boolean) => void }
+  | { kind: "ask"; requestId: string; tool: string; input: Record<string, unknown>; why?: string; /** The folder it runs in, where the tool says one. */ cwd?: string; /** How to answer, for a tool that is answered through its parser (ACP); `why`, for one that can be told. */ reply?: (allow: boolean, why?: string) => void; /** Its use of the screen was allowed already (runner.ts screenHeld). */ screenOk?: true }
   /**
    * The tool's own question for the person, mid-turn, waiting for the answer (Codex's requestUserInput; live-question.ts). Only
    * when somebody is there to answer (TurnSpec.person and ask); `reply(null)` when nobody did.
@@ -88,8 +91,10 @@ export type AdapterOut =
   | { kind: "commands"; list: { name: string; description: string; hint?: string }[] }
   /** The models the tool offers, as it listed them in its `model` option (ACP): for the model picker (see Runner, `models`). */
   | { kind: "models"; list: { id: string; label: string }[] }
-  /** The effort levels its `thought_level` option offers (ACP), in Friday's names: for the effort pill (see EngineInfo.efforts). */
-  | { kind: "efforts"; list: EngineEffort[] }
+  /** The effort levels its models have (ACP), in Friday's names: for the effort pill (see EngineInfo.effortsByModel). */
+  | { kind: "efforts"; models: EffortsByModel }
+  /** What to put its effort setting back to on Auto, as Friday first changes it in a conversation (ACP); null once it is back. */
+  | { kind: "effortWas"; was: EffortWas | null }
   /** What the turn used, as the tool reported it (see the `agent.usage` event). */
   | {
       kind: "usage";
@@ -138,6 +143,12 @@ export function idleTaskEnd(m: Record<string, any>): { id: string; status: "done
   if (!status || typeof m.task_id !== "string") return null;
   const summary = typeof m.summary === "string" && m.summary.trim() ? m.summary.trim().slice(0, 2000) : "";
   return { id: m.task_id, status, ...(summary ? { summary } : {}) };
+}
+
+/** An ACP tool's own effort setting in a conversation, by its option's value, before Friday set a level there; and the model it was on. */
+export interface EffortWas {
+  model: string;
+  value: string;
 }
 
 export interface TurnSpec {
@@ -206,6 +217,8 @@ export interface TurnSpec {
    * app-server, as a flag at start for Claude Code, `codex exec` and Copilot. Unset is the tool's own default.
    */
   effort?: string;
+  /** What this conversation's effort setting was before Friday changed it, for a tool spoken to over ACP: Auto puts it back. */
+  effortWas?: EffortWas;
   /** The prompt goes on stdin, never the command line: a process started ahead of its turn (see Prespawn) is handed it there. */
   stdinPrompt?: boolean;
   /**
@@ -234,10 +247,23 @@ export interface TurnSpec {
   openCode?: OpenCodeStart;
   /** Claude Code's `--settings` for this turn: Friday's write guard (tool-hooks.ts guardSettings, spec 32). */
   settings?: string;
+  /** The person's own settings file in its place (claude-settings.ts), with Friday's hooks as a plugin beside it. */
+  ownSettings?: { file: string; plugin?: string };
   /** Codex's Stop hook for this lane: the command it runs (codex-hook.ts). */
   codexHook?: string;
+  /** Codex's hook before a command, where its own sandbox doesn't keep it from the screen: the command it runs (screen-hook.ts). */
+  codexScreen?: string;
+  /**
+   * Whether a call sees this computer's screen or uses its mouse and keyboard (screen-commands.ts): put to the runner in every mode,
+   * and never answered yes here. Unset where there is no screen to keep (a sandbox).
+   */
+  screened?: (tool: string, input: Record<string, unknown>, cwd?: string) => boolean;
+  /** Claude Code without the hook that asks before a command (an older one): its shell is put to the runner instead. */
+  shellAsks?: boolean;
   /** Another tool's Stop hook for this lane, as what it is started with (copilot-hook.ts, muse-hook.ts, qwen-hook.ts, pi-hook.ts). */
   hook?: { args: string[]; env: Record<string, string> };
+  /** While "Let agents use the screen" is off, how a tool that asks nobody is asked about its commands (screen-way.ts). */
+  screenWay?: ScreenWay;
   /**
    * A Work session: content and knowledge work, not code (Arun, 2026-10-26: "basic work stuff not coding ... it can handle
    * browsering, videos, etc everything that codex and claude co work can do"). Each tool starts with everything it has on its
@@ -830,7 +856,8 @@ export const claude: Adapter = {
     ...(offered(t, "--thinking-display") ? ["--thinking-display", "summarized"] : []),
     // No --bare: that skips the user's own login, which is the whole point.
     ...(t.model ? ["--model", t.model] : []),
-    ...(t.settings ? ["--settings", t.settings] : []),
+    // One only: of two, Claude Code drops the first.
+    ...(t.ownSettings ? ["--settings", t.ownSettings.file, ...(t.ownSettings.plugin ? ["--plugin-dir", t.ownSettings.plugin] : [])] : t.settings ? ["--settings", t.settings] : []),
     // A flag of the process, so the kept one (keyed on its arguments) starts again for the next turn when it changes.
     ...(t.effort ? ["--effort", t.effort] : []),
     "--permission-mode",
@@ -851,6 +878,8 @@ export const claude: Adapter = {
     // A teammate's (guarded): only the web's reading tools unasked; its shell and its connectors go through the runner's go-ahead list.
     ...(t.mode === "full" && t.guarded
       ? ["--allowedTools", ...AUTO_TOOLS.filter((x) => !SHELL_TOOLS.includes(x))]
+      : t.mode === "full" && t.shellAsks && t.ask
+      ? ["--allowedTools", ...AUTO_TOOLS.filter((x) => !SHELL_TOOLS.includes(x)), ...[...(t.mcp ?? []), ...(t.connections?.names ?? [])].map((s) => `mcp__${s}`)]
       : t.mode === "full" || t.grant?.scope === "turn"
       ? ["--allowedTools", ...AUTO_TOOLS, ...(t.mode === "full" ? [...(t.mcp ?? []), ...(t.connections?.names ?? [])].map((s) => `mcp__${s}`) : []), ...(t.grant?.scope === "turn" ? t.grant.items.filter((i) => MCP_TOOL.test(i)) : [])]
       : t.grant?.scope === "commands" && grantRules(t).length
@@ -990,7 +1019,9 @@ export const claude: Adapter = {
             const why = m.error_status ? ` after HTTP ${m.error_status}` : " after a connection error";
             return [{ kind: "delta", channel: "reasoning", text: `\nRetrying the request (${m.attempt}/${m.max_retries})${why}, in ${Math.round((Number(m.retry_delay_ms) || 0) / 1000)}s…\n` }];
           }
-          return m.subtype === "init" && m.session_id ? [{ kind: "session", id: String(m.session_id) }] : [];
+          return m.subtype === "init" && m.session_id
+            ? [{ kind: "session", id: String(m.session_id), ...(Array.isArray(m.mcp_servers) ? { servers: m.mcp_servers.filter((s: any) => s?.status === "connected" && typeof s.name === "string").map((s: any) => s.name as string) } : {}) }]
+            : [];
         case "stream_event": {
           const e = m.event;
           // Subagent internals stream too; the room sees the subagent's result instead.
@@ -1002,6 +1033,9 @@ export const claude: Adapter = {
             briefed = 0;
             return [];
           }
+          // A turn's first thinking: Claude Code sends what it thought only once a part of it is written up, up to a minute later, and
+          // the line said "Waiting on Opus" all that time (Arun, 2026-12-26). Later in a turn the line says what it is going over.
+          if (e?.type === "content_block_start" && e.content_block?.type === "thinking" && !spoke) return [{ kind: "delta", channel: "tool", text: LIVE_WORDS.thinking }];
           if (e?.type === "content_block_start" && e.content_block?.type === "tool_use") {
             const tool = str(e.content_block.name);
             if (/^(task|agent)$/i.test(tool)) briefed++;
@@ -1465,6 +1499,9 @@ function appPolicy(t: TurnSpec): { sandboxPolicy: Record<string, unknown>; appro
   // runs without one and is never asked, as the benchmark's own Codex agent runs (--dangerously-bypass-approvals-and-sandbox).
   if (writes && process.env.FRIDAY_CODEX_SANDBOX === "bypass") return { sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" };
   const sandboxPolicy: Record<string, unknown> = !writes ? { type: "readOnly", networkAccess: true } : process.platform === "win32" ? { type: "dangerFullAccess" } : { type: "workspaceWrite", networkAccess: t.mode === "full", writableRoots: t.dirs ?? [] };
+  // On Windows with the screen locked, Codex's own sandbox can't start (codexCantSandbox), for one who turned it on in Codex: every
+  // command would fail. So it asks before each instead. With nobody to ask it stays read-only, and what can't be sandboxed doesn't run.
+  if (!writes && t.ask && codexCantSandbox()) return { sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "untrusted" };
   // A Work session reaches the web whenever it may write, in Edits as in Auto.
   if (t.work && sandboxPolicy.type === "workspaceWrite") sandboxPolicy.networkAccess = true;
   // Auto asks too, and Friday answers yes itself (see `approval` in `codex`): Codex stays in its sandbox until something needs
@@ -1539,7 +1576,7 @@ export const codex: Adapter = {
   status: { args: ["login", "status"] },
   dialect: "codex",
   // Friday's MCP server as `-c` settings ahead of the subcommand (friday-mcp.ts).
-  args: (t) => [...(t.friday ? codexConfig(t.friday) : []), ...(t.connections?.codexArgs ?? []), ...codexExtras(t), ...(t.codexHook ? codexHookArgs(t.codexHook) : []), "app-server"],
+  args: (t) => [...(t.friday ? codexConfig(t.friday) : []), ...(t.connections?.codexArgs ?? []), ...codexExtras(t), ...codexHookArgs(t.codexHook, t.codexScreen), "app-server"],
   // The keys of the servers set up in Connections, which Codex hands on to them (env_vars, env_http_headers).
   env: (t) => t.connections?.codexEnv ?? {},
   interactive: true,
@@ -1741,7 +1778,7 @@ export const codex: Adapter = {
       return [...step([]), { kind: "delta", channel: "reasoning", text: `\nCodex's servers couldn't take the turn${why ? ` (${why})` : ""}. Trying again in ${wait / 1000}s (${retries} of ${CODEX_RETRIES}).\n` }];
     };
     /** What vouches for Friday's Stop hook as the conversation opens: unset until Codex was asked for it, null for nothing. */
-    let vouched = turn.codexHook ? kept?.vouched : null;
+    let vouched = turn.codexHook || turn.codexScreen ? kept?.vouched : null;
     const withHook = () => (vouched ? { config: vouched } : {});
     const opened = (how: "start" | "resume" | "fork") => (s: Rpc): AdapterOut[] => {
       // Open in another program as well (the ChatGPT app's Codex, a terminal): Codex lets one writer have a conversation, so it
@@ -1768,7 +1805,7 @@ export const codex: Adapter = {
         const on = (listed: unknown) => {
           clearTimeout(late);
           if (vouched !== undefined || over) return [];
-          vouched = vouchFor(listed, turn.codexHook!);
+          vouched = vouchFor(listed, turn.codexHook, turn.codexScreen);
           if (kept) kept.vouched = vouched;
           return openThread();
         };
@@ -1829,7 +1866,9 @@ export const codex: Adapter = {
       // A crew mate's Auto (guarded) is put to the runner, which answers by the go-ahead list (guardrails.ts). It was answered yes
       // here, as a person's Auto is, so the list, the key refusal and a Captain's rules never saw Codex, the ACP tools or Muse
       // (security audit 2026-12-11). The same holds for each approval below.
-      if ((turn.mode === "full" && !turn.guarded) || (!command && turn.mode === "edits" && inFolder) || granted(card.name, card.args)) {
+      const at = str(params?.cwd) || undefined;
+      const screen = !!turn.screened?.(card.name, card.args, at);
+      if (!screen && ((turn.mode === "full" && !turn.guarded) || (!command && turn.mode === "edits" && inFolder) || granted(card.name, card.args))) {
         answer(true);
         return first;
       }
@@ -1837,7 +1876,7 @@ export const codex: Adapter = {
         answer(false);
         return first;
       }
-      if (turn.ask) return [...first, { kind: "ask", requestId: String(id), tool: card.name, input: card.args, ...(str(params?.reason) ? { why: str(params?.reason) } : {}), reply: (allow) => answer(allow) }];
+      if (turn.ask || screen) return [...first, { kind: "ask", requestId: String(id), tool: card.name, input: card.args, ...(str(params?.reason) ? { why: str(params?.reason) } : {}), ...(at ? { cwd: at } : {}), reply: (allow) => answer(allow) }];
       answer(false);
       blocked.push(askedItem(card.name, card.args));
       return first;
@@ -1893,11 +1932,12 @@ export const codex: Adapter = {
       }
       // Friday's own tools only reach the agents and people in this session (messages, the board, the preview): never asked
       // about in any mode, as Claude Code is let use them in every mode. A turn held to Edits asked for each one otherwise.
-      if (server === "friday" || (turn.mode === "full" && !turn.guarded) || turn.grant?.scope === "turn") {
+      const tool = `mcp__${server}`;
+      const screen = !!turn.screened?.(`${tool}__`, {});
+      if (server === "friday" || (!screen && ((turn.mode === "full" && !turn.guarded) || turn.grant?.scope === "turn"))) {
         answer(true);
         return [];
       }
-      const tool = `mcp__${server}`;
       if (turn.ask) return [{ kind: "ask", requestId: String(id), tool, input: message ? { message } : {}, ...(message ? { why: message } : {}), reply: (allow) => answer(allow) }];
       answer(false);
       blocked.push({ scope: "turn", item: tool });
@@ -2179,6 +2219,7 @@ export const cursor: Adapter = {
     ...(t.mode === "full" && offered(t, "--approve-mcps") ? ["--approve-mcps"] : []),
     // Plan in its own plan mode, which plans rather than only holding back its changes.
     ...(t.mode === "plan" && offered(t, "--mode") ? ["--mode", "plan"] : []),
+    ...(t.screenWay?.args ?? []),
     ...(t.resumeId ? ["--resume", t.resumeId] : []),
     // A leading space keeps a prompt from ever being read as a flag.
     ...(t.stdinPrompt || tooLongForArgv(notedPrompt(t)) ? [] : [` ${notedPrompt(t)}`]),
@@ -2188,7 +2229,7 @@ export const cursor: Adapter = {
   // its own; elsewhere that takes a great deal more.
   stdin: (t) => (t.stdinPrompt || tooLongForArgv(notedPrompt(t)) ? notedPrompt(t) : ""),
   prespawn: true,
-  optional: ["--approve-mcps", "--mode"],
+  optional: ["--approve-mcps", "--mode", "--plugin-dir"],
   parser() {
     const blocked: string[] = [];
     /** Text streamed since the last whole block. */
@@ -2311,6 +2352,7 @@ interface AcpProfile {
 
 type AcpCall = {
   toolCallId: string;
+  its?: string;
   title?: string;
   name?: string | null;
   kind?: string;
@@ -2446,6 +2488,36 @@ export function effortOptions(options: { id: string; name: string }[]): Partial<
 const choices = (options: unknown): { id: string; name: string }[] =>
   (Array.isArray(options) ? options : []).flatMap((o: any) => (Array.isArray(o?.options) ? o.options : [o])).map((o: any) => ({ id: str(o?.value), name: str(o?.name) }));
 
+/** Its effort setting: ACP's `thought_level` option, or one of the tool's own named for it. */
+const thoughtOption = (res: any): any =>
+  (Array.isArray(res?.configOptions) ? res.configOptions : []).find(
+    (o: any) => o?.type === "select" && (o.category === "thought_level" || ((!o.category || str(o.category).startsWith("_")) && /effort|reasoning|thinking|thought/i.test(`${str(o.id)} ${str(o.name)}`))),
+  );
+export const levelsIn = (options: { id: string; name: string }[]): EngineEffort[] => ((had) => ENGINE_EFFORTS.filter((e) => had[e]))(effortOptions(options));
+/**
+ * The levels an opened conversation says its models have: the one it is on, by its effort setting, and the others where the tool
+ * lists them beside its models (Grok's `_meta.reasoningEfforts`). A model nothing is said of isn't in it.
+ */
+export function modelEfforts(res: any): EffortsByModel {
+  const out: EffortsByModel = {};
+  for (const m of Array.isArray(res?.models?.availableModels) ? res.models.availableModels : []) {
+    const id = str(m?.modelId ?? m?.id);
+    const said = m?._meta?.reasoningEfforts;
+    if (id && Array.isArray(said)) out[id] = levelsIn(said.map((x: any) => (typeof x === "string" ? { id: x, name: "" } : { id: str(x?.value ?? x?.id ?? x?.effort), name: str(x?.name ?? x?.label) })));
+  }
+  const opt = thoughtOption(res);
+  const now = modelMenu(res)?.current;
+  if (opt && now) out[now] = levelsIn(choices(opt.options));
+  return out;
+}
+
+/** The value its effort setting has by default on a model, where the tool says it beside its models (Grok's `reasoningEfforts`, one `default`). */
+function effortDefault(res: any, model: string): string | undefined {
+  const said = (Array.isArray(res?.models?.availableModels) ? res.models.availableModels : []).find((m: any) => str(m?.modelId ?? m?.id) === model)?._meta?.reasoningEfforts;
+  const d = Array.isArray(said) ? said.find((x: any) => x?.default === true) : undefined;
+  return d ? str(d.id ?? d.value) || undefined : undefined;
+}
+
 /** A conversation's models: by its `model` option (ACP's config options), or the older `models` list beside it. */
 export interface ModelMenu {
   /** The `model` option, when it has one: set by `session/set_config_option`. Without it, by `session/set_model`. */
@@ -2491,6 +2563,8 @@ function acp(p: AcpProfile): Adapter {
         waiting.set(id, then);
         wire.write(rpc({ id, method, params }));
       };
+      /** It asks because Friday told it to, for the screen alone: nothing else it asks is held. */
+      let askedToAsk = false;
       let sid = "";
       /** `session/load` plays the conversation back before it answers: that is history, not this turn. */
       let replaying = false;
@@ -2609,6 +2683,23 @@ function acp(p: AcpProfile): Adapter {
         };
         const opt = (Array.isArray(res?.configOptions) ? res.configOptions : []).find((o: any) => o?.category === "mode" && o.type === "select");
         const modes = res?.modes && Array.isArray(res.modes.availableModes) ? res.modes : null;
+        // Full access asks nobody. While the screen is kept from agents, Goose asks before each call and all but that is a yes at once
+        // (permission below). Only from a mode that acts by itself, and put back when the switch is on again.
+        const was = str(res?.screenMode);
+        const at = opt ? str(opt.currentValue) : str(modes?.currentModeId);
+        const its = opt ? choices(opt.options) : choices(modes?.availableModes?.map((m: any) => ({ value: m?.id, name: m?.name })));
+        const asking = !!turn.screenWay?.asks && turn.mode === "full";
+        const now = asking && /^(auto|smart_approve)$/.test(at) ? "approve" : !asking && was && at === "approve" ? was : "";
+        if (now && its.some((m) => m.id === now)) {
+          ask(opt ? "session/set_config_option" : "session/set_mode", opt ? { sessionId: sid, configId: opt.id, value: now } : { sessionId: sid, modeId: now }, (r) => {
+            if (r.error) return prompt();
+            keep({ screenMode: asking ? at : "", ...(opt ? { configOptions: r.result?.configOptions ?? res.configOptions.map((o: any) => (o === opt ? { ...o, currentValue: now } : o)) } : { modes: { ...modes, currentModeId: now } }) });
+            askedToAsk = asking;
+            return prompt();
+          });
+          return [];
+        }
+        askedToAsk = asking && !!was;
         const required = p.modeIds?.[turn.mode];
         if (required) {
           const offered = opt ? choices(opt.options) : choices(modes?.availableModes?.map((m: any) => ({ value: m?.id, name: m?.name })));
@@ -2655,6 +2746,10 @@ function acp(p: AcpProfile): Adapter {
         const known = menu.list.find((c) => c.id === turn.model || c.name.toLowerCase() === turn.model!.toLowerCase());
         if (!known) return [{ kind: "delta", channel: "reasoning", text: `\n${name} doesn't offer “${turn.model}” here, so it uses ${menu.current || "its own choice"}.\n` }, ...effortStep(res)];
         if (known.id === menu.current) return effortStep(res);
+        // A level set for the model it is on goes first, so the next one starts at its own rather than at a level carried over to it.
+        return effortBack(res, (now) => switchModel(now, menu, known));
+      };
+      const switchModel = (res: any, menu: ModelMenu, known: { id: string; name: string }): AdapterOut[] => {
         ranOn = known.id;
         if (menu.opt) {
           ask("session/set_config_option", { sessionId: sid, configId: menu.opt.id, value: known.id }, (r) => {
@@ -2674,28 +2769,62 @@ function acp(p: AcpProfile): Adapter {
       };
       /**
        * How hard it thinks, by its `thought_level` option (ACP's name for an effort setting), after the model and before the mode.
-       * The levels it has are passed on once, in Friday's names, for the effort pill; a level it doesn't have is said, and the turn
+       * The levels its models have are passed on once, in Friday's names, for the effort pill; a level it doesn't have is said, and the turn
        * goes on as it is set.
        */
       let listedEfforts = false;
+      /** Its own setting before Friday set a level in this conversation; undefined while it is on its own. */
+      let was = turn.resumeId ? turn.effortWas : undefined;
+      const setEffort = (res: any, opt: any, value: string, then: (now: any, failed: boolean) => AdapterOut[]) => {
+        ask("session/set_config_option", { sessionId: sid, configId: opt.id, value }, (r) => {
+          if (r.error) return then(res, true);
+          const patch = { configOptions: r.result?.configOptions ?? res.configOptions.map((o: any) => (o === opt ? { ...o, currentValue: value } : o)) };
+          keep(patch);
+          return then({ ...res, ...patch }, false);
+        });
+      };
+      /**
+       * Auto after a level: its setting as it was, since the conversation keeps the last level it was set to, in this process and (Grok)
+       * when it is loaded in another. On another model since, that model's own default where the tool says it.
+       */
+      const effortBack = (res: any, then: (now: any) => AdapterOut[]): AdapterOut[] => {
+        const opt = thoughtOption(res);
+        // A model with no setting of its own runs at none: what to go back to is kept for one that has.
+        if (!was || !opt) return then(res);
+        const offered = choices(opt.options).map((c) => c.id);
+        const model = modelMenu(res)?.current ?? "";
+        const its = model === was.model ? undefined : effortDefault(res, model);
+        const to = [its, was.value].find((v) => v !== undefined && offered.includes(v));
+        const back = (now: any): AdapterOut[] => ((was = undefined), [{ kind: "effortWas", was: null }, ...then(now)]);
+        if (to !== undefined && str(opt.currentValue) === to) return back(res);
+        const stuck = (now: any): AdapterOut[] => [{ kind: "delta", channel: "reasoning", text: `\n${name} couldn't go back to its own effort level, so it stays at ${choices(opt.options).find((c) => c.id === str(opt.currentValue))?.name || str(opt.currentValue)}.\n` }, ...then(now)];
+        if (to === undefined) return stuck(res);
+        setEffort(res, opt, to, (now, failed) => (failed ? stuck(now) : back(now)));
+        return [];
+      };
       const effortStep = (res: any): AdapterOut[] => {
         if (p.effortAtStart) return mode(res);
-        const opt = (Array.isArray(res?.configOptions) ? res.configOptions : []).find(
-          (o: any) => o?.type === "select" && (o.category === "thought_level" || ((!o.category || str(o.category).startsWith("_")) && /effort|reasoning|thinking|thought/i.test(`${str(o.id)} ${str(o.name)}`))),
-        );
+        const opt = thoughtOption(res);
         const levels = opt ? effortOptions(choices(opt.options)) : {};
         const said: AdapterOut[] = [];
-        if (opt && !listedEfforts) {
+        const menu = modelMenu(res);
+        if ((opt || menu) && !listedEfforts) {
           listedEfforts = true;
-          said.push({ kind: "efforts", list: ENGINE_EFFORTS.filter((e) => levels[e]) });
+          const list = ENGINE_EFFORTS.filter((e) => levels[e]);
+          const on = menu?.list.find((c) => c.id === menu.current);
+          // Under the model it is on, and as the lane names it: "" for the tool's default, or a name typed for it.
+          const asked = !turn.model || !menu || p.modelAtStart || on?.name.toLowerCase() === turn.model.toLowerCase() ? [turn.model ?? ""] : [];
+          said.push({ kind: "efforts", models: { ...modelEfforts(res), ...Object.fromEntries([...(menu?.current ? [menu.current] : []), ...asked].map((id) => [id, list])) } });
         }
-        if (!turn.effort) return [...said, ...mode(res)];
+        if (!turn.effort) return [...said, ...effortBack(res, mode)];
         const to = levels[turn.effort as EngineEffort];
-        if (!to) return [...said, { kind: "delta", channel: "reasoning", text: `\n${name} ${opt ? "doesn't offer that effort level here" : "has no effort setting here"}, so it thinks as it is set to.\n` }, ...mode(res)];
+        if (!to) return [...said, { kind: "delta", channel: "reasoning", text: `\n${name} ${opt ? "doesn't offer that effort level here" : "has no effort setting here"}, so it thinks as it is set to.\n` }, ...effortBack(res, mode)];
         if (str(opt.currentValue) === to) return [...said, ...mode(res)];
-        ask("session/set_config_option", { sessionId: sid, configId: opt.id, value: to }, (r) => {
-          if (r.result?.configOptions) keep({ configOptions: r.result.configOptions });
-          return mode({ ...res, ...r.result });
+        const own = { model: menu?.current ?? "", value: str(opt.currentValue) };
+        setEffort(res, opt, to, (now, failed) => {
+          if (failed || was || !own.value) return mode(now);
+          was = own;
+          return [{ kind: "effortWas", was }, ...mode(now)];
         });
         return said;
       };
@@ -2709,7 +2838,9 @@ function acp(p: AcpProfile): Adapter {
           sid = id ?? str(s.result?.sessionId);
           if (!sid) return finish("It didn't start a conversation.");
           if (kept) Object.assign(kept, { sessionId: sid, res: s.result ?? {}, fresh: false });
-          return [{ kind: "session" as const, id: sid }, ...model(s.result)];
+          // A new conversation is on the tool's own setting; a copy of one is as that one was.
+          if (!id && !turn.fork) was = undefined;
+          return [{ kind: "session" as const, id: sid }, ...(!id && was ? [{ kind: "effortWas" as const, was }] : []), ...model(s.result)];
         };
         caps = r.result?.agentCapabilities ?? caps;
         // The project's MCP servers go with the conversation, as ACP has the client pass them (see mcp-servers.ts).
@@ -2748,10 +2879,23 @@ function acp(p: AcpProfile): Adapter {
           wire.write(rpc({ id, result: { outcome: o ? { outcome: "selected", optionId: o.optionId } : { outcome: "cancelled" } } }));
         };
         open.set(id, answer);
-        const card = acpCard(tc);
+        let card = acpCard(tc);
         const first = tc.toolCallId ? draw(tc, true) : [];
         // Friday's own tools (messages to the other agents, the board, the preview) in any mode, as for Claude Code and Codex.
-        if ((turn.mode === "full" && !turn.guarded) || (!turn.guarded && ACP_FREE[turn.mode].has(tc.kind ?? "other")) || granted(card) || FRIDAY_TOOL.test(str(tc.title))) {
+        const raw = (tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {}) as Record<string, unknown>;
+        const at = str(raw.cwd) || str(raw.workdir) || undefined;
+        let screen = !!turn.screened?.(card.name, card.args, at);
+        // A command by another name: Goose's question has its shell's title ("developer: shell · ls") and no kind.
+        if (!screen && card.name !== "shell" && str(raw.command) && !FRIDAY_TOOL.test(str(tc.title)) && turn.screened?.("shell", { command: str(raw.command) }, at)) {
+          card = { name: "shell", args: { command: str(raw.command) } };
+          screen = true;
+        }
+        // And a connector's tool, by its own name.
+        if (!screen && tc.its?.includes("__") && turn.screened?.(`mcp__${tc.its}`, raw, at)) {
+          card = { name: `mcp__${tc.its}`, args: raw };
+          screen = true;
+        }
+        if (!screen && ((turn.mode === "full" && (!turn.guarded || askedToAsk)) || (!turn.guarded && ACP_FREE[turn.mode].has(tc.kind ?? "other")) || granted(card) || FRIDAY_TOOL.test(str(tc.title)))) {
           answer(true);
           return first;
         }
@@ -2761,7 +2905,7 @@ function acp(p: AcpProfile): Adapter {
           answer(false);
           return first;
         }
-        if (turn.ask) return [...first, { kind: "ask", requestId: String(id), tool: card.name, input: card.args, reply: (allow) => answer(allow) }];
+        if (turn.ask || screen) return [...first, { kind: "ask", requestId: String(id), tool: card.name, input: card.args, ...(at ? { cwd: at } : {}), reply: (allow) => answer(allow) }];
         answer(false);
         blocked.push(askedItem(card.name, card.args));
         return first;
@@ -2788,6 +2932,9 @@ function acp(p: AcpProfile): Adapter {
             const tc: AcpCall = { ...before, toolCallId: id };
             // A patch: what it leaves out (or sends as null) stays as it was.
             for (const k of ["title", "name", "kind", "status", "content", "locations", "rawInput", "rawOutput"] as const) if (u[k] != null) (tc as any)[k] = u[k];
+            // Goose's own name for the tool ("server__tool"), which only the call says and not its question.
+            const its = str(u._meta?.goose?.toolCall?.toolName);
+            if (its) tc.its = its;
             calls.set(id, tc);
             const card = acpCard(tc);
             const over = tc.status === "completed" || tc.status === "failed";
@@ -2941,7 +3088,7 @@ export const opencode: Adapter = acp({
   status: credentials(["auth", "list"]),
   args: () => ["acp"],
   // How it is held to Manual and Plan differs by its version (opencode-mode.ts).
-  env: (t) => openCodeEnv(t.mode, !!t.ask, t.openCode),
+  env: (t) => ({ ...openCodeEnv(t.mode, !!t.ask, t.openCode), ...t.screenWay?.env }),
   unheld: (t, init) => openCodeUnheld(t.mode, t.openCode, init),
 });
 
@@ -2956,7 +3103,7 @@ export const kilo: Adapter = acp({
   logout: ["auth", "logout"],
   status: kiloSignedIn,
   args: () => ["acp"],
-  env: (t) => kiloEnv(t.mode, !!t.ask, t.openCode),
+  env: (t) => ({ ...kiloEnv(t.mode, !!t.ask, t.openCode), ...t.screenWay?.env }),
   nudge: () => process.platform === "win32",
 });
 
@@ -3078,11 +3225,11 @@ export async function antigravitySignedIn(bin: string): Promise<boolean | null> 
 /**
  * The models `agy models` lists, as its ACP model option names them. It lists a model once for each thinking level it has
  * ("gemini-3.8-flash-high", "…-medium", "…-low"), where the option has the model once ("gemini-3.8-flash") and the level as an
- * option of its own; a model listed once keeps its name ("gpt-oss-120b-medium"). For the picker before its first conversation,
+ * option of its own; a model listed once keeps its name ("gpt-oss-120b-medium") and has no level to pick. For the picker before its first conversation,
  * after which the list it gave over ACP is kept (runner knownModels).
  */
-export function antigravityModels(out: string): { id: string; label: string }[] {
-  const LEVEL = /-(?:low|medium|high|xhigh|max|ultra)$/i;
+export function antigravityModels(out: string): { id: string; label: string; efforts: EngineEffort[] }[] {
+  const LEVEL = /-(?:low|medium|high|extra-high|x-?high|extra|max|ultra)$/i;
   const rows = out
     .split(/\r?\n/)
     .map((l) => /^(\S+)\t(.+)$/.exec(l.trim()))
@@ -3090,13 +3237,14 @@ export function antigravityModels(out: string): { id: string; label: string }[] 
     .map((m) => ({ id: m[1]!, label: m[2]!.trim() }));
   const levels = new Map<string, number>();
   for (const r of rows) if (LEVEL.test(r.id)) levels.set(r.id.replace(LEVEL, ""), (levels.get(r.id.replace(LEVEL, "")) ?? 0) + 1);
-  const list: { id: string; label: string }[] = [];
+  const list: { id: string; label: string; efforts: EngineEffort[] }[] = [];
   for (const r of rows) {
     const base = r.id.replace(LEVEL, "");
     const one = base !== r.id && (levels.get(base) ?? 0) > 1;
     const id = one ? base : r.id;
     if (list.some((m) => m.id === id)) continue;
-    list.push({ id, label: one ? r.label.replace(/\s*\((?:low|medium|high|extra high|x-?high|max)\)$/i, "") : r.label });
+    const efforts = one ? levelsIn(rows.filter((x) => x.id !== base && x.id.replace(LEVEL, "") === base).map((x) => ({ id: x.id.slice(base.length + 1), name: "" }))) : [];
+    list.push({ id, label: one ? r.label.replace(/\s*\((?:low|medium|high|extra high|extra|x-?high|max|ultra)\)$/i, "") : r.label, efforts });
   }
   return list;
 }
@@ -3143,8 +3291,9 @@ export const grok: Adapter = acp({
   status: anyOf([".grok/auth.json"], ["XAI_API_KEY"]),
   // Its permission mode said on the command line every turn, so a `grok` config set to always-approve can't skip Friday's
   // questions in Manual or Plan; Auto approves in Grok itself, as Friday would answer yes to everything anyway (Arun,
-  // 2026-10-27: "can we look into adding support for … grok"; as T3 Code starts it).
-  args: (t) => [...(t.mode === "full" ? [] : ["--permission-mode", "default"]), "agent", ...(t.mode === "full" ? ["--always-approve"] : []), ...(t.model ? ["-m", t.model] : []), "stdio"],
+  // 2026-10-27: "can we look into adding support for … grok"; as T3 Code starts it). Not where the runner has something to say first: a
+  // crew mate's go-ahead list, or the screen (TurnSpec.screened). Then it asks, and what needs nobody is answered yes at once.
+  args: (t) => [...(t.mode === "full" && !t.guarded && !t.screened ? ["agent", "--always-approve"] : ["--permission-mode", "default", "agent"]), ...(t.model ? ["-m", t.model] : []), "stdio"],
   modelAtStart: true,
   env: (t): Record<string, string> => ({ GROK_DISABLE_AUTOUPDATER: "1", ...(t.mode === "plan" ? { GROK_SANDBOX: "read-only" } : {}) }),
 });
@@ -3309,12 +3458,12 @@ export const amp: Adapter = {
     ...(t.resumeId ? ["threads", "continue", t.resumeId] : []),
     "--execute",
     "--stream-json",
-    "--dangerously-allow-all",
+    ...(t.screenWay?.args ?? ["--dangerously-allow-all"]),
     ...(t.model && !t.resumeId ? ["--mode", t.model] : []),
     // Friday's MCP server (friday-mcp.ts); an Amp too old for the flag runs the turn again without it.
     ...((t.friday || t.connections) && offered(t, "--mcp-config") ? ["--mcp-config", ampMcpConfig(t)] : []),
   ],
-  optional: ["--mcp-config"],
+  optional: ["--mcp-config", "--settings-file"],
   status: anyOf([], ["AMP_API_KEY"]),
   stdin: (t) => notedPrompt(t),
   parser: () => claude.parser(),
@@ -3420,7 +3569,7 @@ export const muse: Adapter = {
   status: { args: ["usage", "--json"], signedIn: /^\s*\{/ },
   unavailable: () => (process.platform === "win32" ? "Muse Code doesn't run on Windows itself: install it inside WSL." : null),
   // Its own sandbox off only where Friday lets it act unasked; the workspace trusted, since Friday opened it there.
-  args: (t) => ["serve", "--trust-workspace", ...(t.mode === "full" ? ["--disable-sandbox"] : []), ...(t.hook?.args ?? [])],
+  args: (t) => ["serve", "--trust-workspace", ...(t.mode === "full" ? ["--disable-sandbox"] : []), ...(t.hook?.args ?? []), ...(t.screenWay?.args ?? [])],
   env: (): Record<string, string> => ({ MUSE_NO_AUTO_UPDATE: "1" }),
   // `sessionMcp` lets a conversation be opened with MCP servers of its own (see museMcp): asked for only when there is Friday's to
   // give. A Muse that doesn't know it leaves it out of what it grants, and the conversation opens without.
@@ -3551,7 +3700,8 @@ export const muse: Adapter = {
         ask("approval/decide", { sessionId: sid, approvalId, requirementId, choiceId: pick(!!allow) }, () => []);
       };
       open.set(approvalId, answer);
-      if ((turn.mode === "full" && !turn.guarded) || granted(card) || (turn.mode === "edits" && MUSE_FREE_IN_EDITS.has(card.name)) || (turn.mode === "plan" && ["read", "search", "web_search", "web_fetch"].includes(card.name))) {
+      const screen = !!turn.screened?.(card.name, card.args);
+      if (!screen && ((turn.mode === "full" && !turn.guarded) || granted(card) || (turn.mode === "edits" && MUSE_FREE_IN_EDITS.has(card.name)) || (turn.mode === "plan" && ["read", "search", "web_search", "web_fetch"].includes(card.name)))) {
         answer(true);
         return [];
       }
@@ -3559,7 +3709,7 @@ export const muse: Adapter = {
         answer(false);
         return [];
       }
-      if (turn.ask) return [{ kind: "ask", requestId: approvalId, tool: card.name, input: card.args, reply: (allow) => answer(allow) }];
+      if (turn.ask || screen) return [{ kind: "ask", requestId: approvalId, tool: card.name, input: card.args, reply: (allow) => answer(allow) }];
       answer(false);
       blocked.push(askedItem(card.name, card.args));
       return [];
@@ -3822,7 +3972,7 @@ export const pi: Adapter = {
       ...(t.model ? ["--model", t.model] : []),
       ...(thinking ? ["--thinking", thinking] : []),
       ...(t.mode === "plan" ? ["--tools", PI_PLAN_TOOLS] : []),
-      ...(t.mode !== "full" || t.guarded ? ["-e", piGate()] : []),
+      ...(t.mode !== "full" || t.guarded || t.screened ? ["-e", piGate()] : []),
       ...(t.hook?.args ?? []),
     ];
   },
@@ -3892,8 +4042,9 @@ export const pi: Adapter = {
       const changing = card.name === "edit" || card.name === "write";
       const place = str(card.args.path);
       // A teammate's Auto: everything is put to the runner, which lets most of it run by the go-ahead list.
-      const askRunner = turn.mode === "full";
-      if (!askRunner && (granted(card) || reading || (turn.mode === "edits" && changing && inFolder(place)))) {
+      const screen = !!turn.screened?.(card.name, card.args);
+      const askRunner = screen || (turn.mode === "full" && !!turn.guarded);
+      if (!askRunner && (turn.mode === "full" || granted(card) || reading || (turn.mode === "edits" && changing && inFolder(place)))) {
         answer("yes");
         return [];
       }
@@ -3901,7 +4052,7 @@ export const pi: Adapter = {
         answer("Plan mode doesn't change files. Say what you would change instead.");
         return [];
       }
-      if (turn.ask) return [{ kind: "ask", requestId: id, tool: card.name, input: card.args, reply: (allow) => answer(allow ? "yes" : "The person said no to this in Friday. Don't try it another way; say what you needed it for.") }];
+      if (turn.ask || screen) return [{ kind: "ask", requestId: id, tool: card.name, input: card.args, reply: (allow, why) => answer(allow ? "yes" : why || "The person said no to this in Friday. Don't try it another way; say what you needed it for.") }];
       answer("This needs the person's go-ahead, and nobody can be asked during this turn: Friday asks them once it's over. Carry on without it, or stop and say what you need.");
       blocked.push(askedItem(card.name, card.args));
       return [];
@@ -4310,6 +4461,17 @@ export function looseJson(text: string): unknown {
 /** A path as one single-quoted word in a crushrc (Bash), forward slashes, which Crush's own Bash and Windows both take. */
 const bashWord = (p: string) => `'${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`;
 
+/** Whether the person's crush.json is one Friday can read, or there is none: otherwise a turn outside Plan runs on theirs alone. */
+export function crushReadable(env: NodeJS.ProcessEnv, home: string): boolean {
+  try {
+    const text = readFileSync(path.join(crushConfigDir(env, home), "crush.json"), "utf8");
+    const own = text.trim() ? looseJson(text) : {};
+    return !!own && typeof own === "object" && !Array.isArray(own);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 /**
  * The config folder a Crush turn runs with (CRUSH_GLOBAL_CONFIG), when it needs one of Friday's: Friday's MCP server, so its agents
  * have the tools for talking to the others as every other tool's do, and in Plan its editing and shell tools hidden (Arun,
@@ -4327,7 +4489,8 @@ const bashWord = (p: string) => `'${p.replace(/\\/g, "/").replace(/'/g, "'\\''")
  */
 export function crushConfig(t: TurnSpec, env: NodeJS.ProcessEnv = process.env, home = homedir()): string | null {
   const plan = t.mode === "plan";
-  if (!plan && !t.friday) return null;
+  const screen = plan ? undefined : t.screenWay?.crush;
+  if (!plan && !t.friday && !screen) return null;
   const real = crushConfigDir(env, home);
   let text: string | null = "";
   try {
@@ -4340,9 +4503,11 @@ export function crushConfig(t: TurnSpec, env: NodeJS.ProcessEnv = process.env, h
   if (!mine && !plan) return null;
   const own = mine ?? {};
   const opts = own.options && typeof own.options === "object" ? own.options : {};
+  const ownHooks = own.hooks && typeof own.hooks === "object" && !Array.isArray(own.hooks) ? own.hooks : {};
   const json = {
     ...own,
     ...(t.friday ? { mcp: { ...(own.mcp && typeof own.mcp === "object" ? own.mcp : {}), friday: { type: "stdio", command: t.friday.command, args: t.friday.args, env: t.friday.env, timeout: 30 } } } : {}),
+    ...(screen ? { hooks: { ...ownHooks, PreToolUse: [...(Array.isArray(ownHooks.PreToolUse) ? ownHooks.PreToolUse : []), { matcher: "^(bash|mcp_.*)$", command: screen, timeout: 15 }] } } : {}),
     options: {
       ...opts,
       global_context_paths: Array.isArray(opts.global_context_paths) ? opts.global_context_paths : [path.join(real, "CRUSH.md"), path.join(path.dirname(real), "AGENTS.md")],
@@ -4369,6 +4534,14 @@ export function crushConfig(t: TurnSpec, env: NodeJS.ProcessEnv = process.env, h
       // Tidying only: one left behind is a kilobyte.
     }
   }
+  // Crush looks for the person's own plugins beside its crush.json: here they are a link to theirs.
+  const plugins = path.join(real, "plugins");
+  if (existsSync(plugins) && !existsSync(path.join(dir, "plugins")))
+    try {
+      symlinkSync(plugins, path.join(dir, "plugins"), "junction");
+    } catch {
+      // Another lane made it first, or a disk without links: Crush runs without them, as it did.
+    }
   return dir;
 }
 
@@ -4570,6 +4743,19 @@ export async function loginStatus(tool: EngineTool, bin: string, account?: strin
   // A tool that can't say, whose sign-in Friday proved here: signed in (acp-signin.ts).
   return own === null && !account && wasProven(tool) ? true : own;
 }
+/** Whether a tool's own sign-in, as it last said, is paid for by use (an API key, a cloud provider) or a plan; absent when it can't say. */
+const byKey = new Map<EngineTool, boolean | undefined>();
+export const signedInByKey = (tool: EngineTool): boolean | undefined => byKey.get(tool);
+/**
+ * Claude Code's sign-in from `claude auth status`: an API key, its helper, a Console login's key, or a cloud provider (Bedrock,
+ * Vertex, Foundry) is paid for by use; claude.ai is a plan. A token set by hand can be either, so it isn't known.
+ */
+export function claudeByUse(j: Record<string, unknown>): boolean | undefined {
+  const how = String(j.authMethod ?? "");
+  const cloud = typeof j.apiProvider === "string" && !!j.apiProvider && !/^first_?party$/i.test(j.apiProvider);
+  if (cloud || /key|console|third_?party/i.test(how) || (typeof j.apiKeySource === "string" && !!j.apiKeySource && !/^none$/i.test(j.apiKeySource))) return true;
+  return /^claude\.?ai$/i.test(how) ? false : undefined;
+}
 async function toolsOwnStatus(tool: EngineTool, bin: string, account?: string): Promise<boolean | null> {
   // A sign-in Friday is carrying out with the tool answers for itself (acp-signin.ts), rather than the tool being started every
   // few seconds to ask; one that ran in a terminal is the tool's own to say, as before.
@@ -4579,7 +4765,15 @@ async function toolsOwnStatus(tool: EngineTool, bin: string, account?: string): 
   const status = ADAPTERS[tool].status;
   if (!status) return null;
   if (typeof status === "function") return status(bin);
-  const args = status.args;
+  let args = status.args;
+  if (tool === "claude") {
+    // With a settings file picked, it is signed in as the file has it: a provider's sign-in is the provider's to refuse, turn by
+    // turn. A file that can't be used is said where it was picked and by the turn, not as signed out.
+    const own = await claudeSettings(account).catch(() => undefined);
+    if (own === undefined) return null;
+    if (own?.byUse) return byKey.set(tool, true), true;
+    if (own) args = ["--settings", own.file, ...args];
+  }
   // Can't be launched at all: that is a question for start(), not a sign-in answer.
   const how = await launcher(bin).catch(() => null);
   if (!how) return null;
@@ -4589,11 +4783,13 @@ async function toolsOwnStatus(tool: EngineTool, bin: string, account?: string): 
   if (tool === "claude") {
     try {
       const j = JSON.parse(stdout);
+      if (!account) byKey.set(tool, claudeByUse(j));
       return typeof j.loggedIn === "boolean" ? j.loggedIn : null;
     } catch {
       return null;
     }
   }
+  if (tool === "codex" && !account) byKey.set(tool, /using (?:an? )?api key/i.test(out) ? true : /using chatgpt/i.test(out) ? false : undefined);
   if ((status.signedOut ?? /not logged in|logged out|no credentials|unauthenticated/i).test(out)) return false;
   if (code === 0 && (status.signedIn ?? /logged in|signed in|authenticated/i).test(out)) return true;
   return code === -1 ? null : code === 0 ? null : false;

@@ -2,6 +2,7 @@ import type { MeshResult } from "./agent-mesh.js";
 import type { Bus } from "./bus.js";
 import { factsOf } from "./group-run.js";
 import { groupOf } from "./groups.js";
+import { stoppedByPerson } from "./held.js";
 import type { TaskState } from "./orchestration.js";
 import type { SessionState } from "./session/projection.js";
 import type { SessionStore } from "./session/store.js";
@@ -28,6 +29,8 @@ export interface ThreadRow {
   at?: number;
   /** Titles it waits on before it starts. */
   after?: string[];
+  /** A person stopped it, and it hasn't run since. */
+  stopped?: true;
 }
 
 /** Each state in the words the app uses. */
@@ -56,6 +59,7 @@ export function rowOf(id: string, title: string, state: SessionState, events: re
     ended: f.state === "blocked" || (f.state !== "running" && f.endSeq !== undefined),
     ...(f.endSeq !== undefined ? { end: f.endSeq } : {}),
     at: f.lastAt,
+    ...(f.state !== "running" && stoppedByPerson(events, f.lane) ? { stopped: true as const } : {}),
     branch: state.engines[f.lane]?.branch ?? "",
     files: f.changed.slice(0, 200),
     last: said?.body.type === "agent.message" ? one(said.body.text, 300) : "",

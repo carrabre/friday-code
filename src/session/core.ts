@@ -1,11 +1,12 @@
 import { refusal } from "../own-plan.js";
 import { steerWaiting } from "../steer-wait.js";
 import { randomBytes } from "node:crypto";
-import { engineName, ENGINE_TOOLS, SESSION_LANES, hostOnlyYes, isEngineEffort, effortLevelsOf, liveMachine, MAIN_LANE, type EngineEffort, type EngineTool, type ActorRef, type AgentSnapshot, type Attachment, type CardPress, type ControlMode, type EventBody, type Lane, type LaneControl, type LaneTrigger, type LinkRole, type PolicyPatch, type Role, type Handoff, type RepoCall, type SessionOptionsPatch, type Thinking, EFFORT_LEVELS } from "../types.js";
+import { engineName, ENGINE_TOOLS, SESSION_LANES, hostOnlyYes, isEngineEffort, ACP_EFFORT_TOOLS, ENGINE_EFFORTS, effortsFor, liveMachine, MAIN_LANE, type EngineEffort, type EngineTool, type ActorRef, type AgentSnapshot, type Attachment, type CardPress, type ControlMode, type EventBody, type Lane, type LaneControl, type LaneTrigger, type LinkRole, type PolicyPatch, type Role, type Handoff, type RepoCall, type SessionOptionsPatch, type Thinking, EFFORT_LEVELS } from "../types.js";
 import { canDriveLane, driverOf, freshLaneName, laneHeld, laneOf, meshOf, mergeOptions, pendingFor, pinsOf, roleOf, runOf, signoffStatus, sessionPr, uniqueLaneName, type SessionState, effortResets } from "./projection.js";
 import type { AppendGuard, AppendResult, SessionStore } from "./store.js";
 import { prBodyFor, prPartsFor } from "../pr-body.js";
 import { mentionsIn } from "../mentions.js";
+import { latestPlan, NOT_WAITING, openAsks } from "../outdated-asks.js";
 import { rewindPoint, runEndAfter, sharedWorkDuring } from "../rewind.js";
 import { overlaps, platformOf } from "../folder-key.js";
 import { notesPrompt, threadPrompt } from "../threads.js";
@@ -16,7 +17,7 @@ import { codeThread, leadOf, SECOND_WRITER } from "../orchestration.js";
 import { branchAfterRename, titleFromMessage } from "../workspace-model.js";
 
 export type Command =
-  | { type: "instruct"; text: string; lane?: string; /** A reply in a side thread on this earlier message (its seq). */ thread?: unknown; /** From an app on the person's behalf (app.ts postMessage): its turn is capped (Security R3). */ via?: unknown; interrupt?: boolean; attachments?: Attachment[]; handoff?: { fromLane?: string; reason?: string; carried?: unknown }; approval?: { id?: unknown; approve?: unknown; task?: unknown }; replaces?: unknown; /** A press on a card an agent drew in the chat (cleanPress). */ card?: unknown; /** Asked as a task board (the phone's "Split into tasks"): the agent splits it into tasks with post_tasks first. */ board?: unknown }
+  | { type: "instruct"; text: string; lane?: string; /** A reply in a side thread on this earlier message (its seq). */ thread?: unknown; /** From an app on the person's behalf (app.ts postMessage): its turn is capped (Security R3). */ via?: unknown; interrupt?: boolean; attachments?: Attachment[]; handoff?: { fromLane?: string; reason?: string; carried?: unknown }; approval?: { id?: unknown; approve?: unknown; task?: unknown }; replaces?: unknown; /** The question this answers, by the event that asked it: refused once that one isn't open any more, so an old answer never lands on newer work. */ answers?: unknown; /** A press on a card an agent drew in the chat (cleanPress). */ card?: unknown; /** Asked as a task board (the phone's "Split into tasks"): the agent splits it into tasks with post_tasks first. */ board?: unknown }
   | { type: "suggest"; text: string; lane?: string; attachments?: Attachment[]; at?: { call: string; step: string } }
   /** To the people here, not an agent: an aside no agent reads. */
   | { type: "say"; text: string; lane?: string }
@@ -38,7 +39,7 @@ export type Command =
   | { type: "run.pause"; lane?: string }
   | { type: "run.resume"; lane?: string }
   | { type: "run.cancel"; lane?: string }
-  | { type: "plan.approve"; lane?: string; /** The plan as the approver changed it. Absent means the agent's own. */ steps?: string[] }
+  | { type: "plan.approve"; lane?: string; /** The plan it approves, by the message that proposed it: refused once a newer one took its place. */ plan?: unknown; /** The plan as the approver changed it. Absent means the agent's own. */ steps?: string[] }
   /** Say whether the plan in front of the room is fine, or what to change first. */
   | { type: "plan.review"; verdict: "approve" | "changes"; note?: string; lane?: string }
   /** Read the reviewers' comments on the session's pull request and hand the new ones to the agent. */
@@ -70,6 +71,8 @@ export type Command =
   | { type: "suggestion.dismiss"; seq: number }
   /** An open decision put aside as not one (decisions.ts). */
   | { type: "decision.dismiss"; lane: string; seq: number }
+  /** An ask put aside for good (outdated-asks.ts): `seq` is the event that asked. Nothing is sent to its agent, and it is no no. */
+  | { type: "ask.dismiss"; seq: number; lane?: string }
   | { type: "thread.send"; id: string; lane?: string }
   /** A person's say over threads an agent runs (thread-split.ts): start a split as proposed or edited, have it done here, bring ticked threads together, then commit, open a pull request, run the checks again, stop or undo; or undo a rename. */
   | { type: "split.act"; action: "start" | "here" | "dismiss" | "stopall" | "bring" | "commit" | "pr" | "recheck" | "stop" | "undo" | "unrename" | "settle"; id?: string; /** Settle: the person's pick for the clash waiting (thread-combine.ts settle), its file and its place in the card's conflicts. */ keep?: "ours" | "theirs" | "both"; file?: string; at?: number; threads?: unknown; sids?: string[]; sid?: string; message?: string; /** Start: the group's budget in dollars, chosen on its first split. */ budget?: number; /** Start: its threads in the parent's own worktree. */ shared?: boolean; /** Bring: by Friday or the parent's agent, committed once the checks pass (never from a person's command: core.handle drops it). */ auto?: boolean }
@@ -146,7 +149,7 @@ export type Command =
   /** Bring an agent's work from its separate copy into the folder the copy was made from. */
   | { type: "folder.apply"; lane?: string }
   /** The Git panel's moves: stage or unstage files or one hunk, throw changes away, pull the branch. */
-  | { type: "folder.git"; action: "stage" | "unstage" | "discard" | "hunk" | "pull" | "rename" | "push" | "force" | "fetch" | "sync" | "abort" | "continue" | "merge"; /** The new name, for a rename. */ name?: string; paths?: string[]; patch?: string; cached?: boolean; reverse?: boolean; untracked?: boolean; lane?: string; /** One of the folders the agent also works in, when the move is there. */ dir?: string };
+  | { type: "folder.git"; action: "stage" | "unstage" | "discard" | "hunk" | "pull" | "rename" | "push" | "force" | "fetch" | "sync" | "abort" | "continue" | "merge"; /** The new name, for a rename. */ name?: string; /** For a merge: only while the branch is at this commit. */ sha?: string; paths?: string[]; patch?: string; cached?: boolean; reverse?: boolean; untracked?: boolean; lane?: string; /** One of the folders the agent also works in, when the move is there. */ dir?: string };
 
 export type CommandResult = { ok: true; seq: number; /** The lane a lane.add made. */ lane?: string; /** A thread a group.act opened or points to, and its way in. */ sid?: string; invite?: string } | { ok: false; error: string; /** git's whole answer and what stopped it (a hook, a push), for the Changes tab's Show output and Fix it. */ detail?: { output: string; stage: string } };
 
@@ -388,7 +391,7 @@ export class SessionCore {
    */
   private async nameFromFirst(sid: string, was: string, lane: string, text: string, actor: ActorRef, folderAt: (req: RepoCall) => Promise<{ output: string }>): Promise<void> {
     const title = titleFromMessage(text).slice(0, 120);
-    if (!title) return;
+    if (!title || (await this.store.state(sid)).named) return;
     await this.store.append(sid, actor, { type: "session.updated", options: { nameFromFirst: false }, title });
     await this.tellParentName(sid, title);
     let e = (await this.store.state(sid)).engines[lane];
@@ -412,8 +415,8 @@ export class SessionCore {
    * the thread (the nameFromFirst mark), told to the thread it is linked to, and its branch follows while it still can (branchFollows).
    */
   async nameFromWork(sid: string, title: string, by: string): Promise<void> {
-    const was = (await this.store.state(sid)).title;
-    if (!title || title === was) return;
+    const { title: was, named } = await this.store.state(sid);
+    if (!title || title === was || named) return;
     await this.store.append(sid, SYSTEM, { type: "session.updated", options: { nameFromFirst: false }, title });
     await this.tellParentName(sid, title);
     await this.branchFollows(sid, was, title, by);
@@ -503,6 +506,29 @@ export class SessionCore {
     if (r.ok && typeof (r as { seq?: unknown }).seq === "number") await this.store.redis.set(key, String((r as { seq: number }).seq), "EX", 600);
     else await this.store.redis.del(key);
     return r;
+  }
+
+  /**
+   * An ask taken off, with nothing said to its agent and no turn started: by Friday once the work it was for is over
+   * (outdated-asks.ts), or by a person dismissing it. False when it was answered, cleared or replaced meanwhile. An approval's answer
+   * and this take the same claim, so a yes pressed at that moment is either given or refused, never both.
+   */
+  async clearAsk(sid: string, a: { lane: string; of: number; why: string }, by: ActorRef): Promise<boolean> {
+    const state = await this.store.state(sid);
+    const ask = openAsks(state).find((x) => x.lane === a.lane && x.seq === a.of);
+    if (!ask || ask.live) return false;
+    const key = `${this.store.prefix}answered:${sid}:${ask.id ?? a.of}`;
+    if (!(await this.store.redis.set(key, "1", "EX", 86_400, "NX"))) return false;
+    const r = await this.store.append(sid, by, { type: "ask.cleared", of: a.of, why: a.why, ...(by.kind === "human" ? { dismissed: true as const } : {}) }, { lane: a.lane });
+    if (!r.ok) await this.store.redis.del(key);
+    return r.ok;
+  }
+
+  /** Why an answer to an approval that isn't open went nowhere: cleared or dismissed (outdated-asks.ts), else answered before. */
+  private async overWords(sid: string, id: string): Promise<string> {
+    const events = await this.store.events(sid);
+    const of = events.find((e) => e.body.type === "engine.approval" && e.body.id === id)?.seq;
+    return of !== undefined && events.some((e) => e.body.type === "ask.cleared" && e.body.of === of) ? "That isn't needed any more, so nothing was sent to the agent." : "That request was already answered, or isn't waiting any more.";
   }
 
   private async handleNow(sid: string, m: CommandActor, cmd: Command): Promise<CommandResult> {
@@ -600,12 +626,14 @@ export class SessionCore {
           // Taken a moment ago by this same person (their other page, or another server): the wheel is theirs, and the message goes on.
           if (!claim.ok && claim.driver !== m.id) return fail(`${nameOf(claim.driver, state, driverName)} just took control. Your message wasn't sent.`);
         }
+        const answers = cmd.answers === undefined ? undefined : Number(cmd.answers);
+        if (answers !== undefined && !openAsks(state).some((a) => a.lane === lane && a.seq === answers && (a.kind !== "question" || state.openQuestions[lane]?.answer === undefined))) return fail(NOT_WAITING);
         const interrupt = !!cmd.interrupt;
         const handoff = cmd.handoff ? cleanHandoff(state, cmd.handoff, lane) : undefined;
         if (cmd.handoff && !handoff) return fail("A handoff has to come from another agent in this session, with a reason.");
         // Answering a request for permission: only to what is actually waiting, and only by whoever is driving this lane.
         const ask = cmd.approval ? state.approvals[lane] : undefined;
-        if (cmd.approval && (!ask || ask.id !== cmd.approval.id)) return fail("That request was already answered, or isn't waiting any more.");
+        if (cmd.approval && (!ask || ask.id !== cmd.approval.id)) return fail(await this.overWords(sid, String(cmd.approval.id)));
         // For the task only from the lane's driver, an owner or the machine's host (as approval.answer).
         const mayTask = !!ask && (laneDriver?.id === m.id || owner || (liveMachine(state, lane) ?? state.engines[lane])?.hostId === m.id) && roleOf(state, (liveMachine(state, lane) ?? state.engines[lane])?.hostId ?? "") === "owner";
         const approval = ask ? { id: ask.id, approve: cmd.approval?.approve === true, ...(cmd.approval?.approve === true && cmd.approval?.task === true && ask.scope === "commands" && mayTask ? { task: true as const } : {}) } : undefined;
@@ -617,7 +645,7 @@ export class SessionCore {
         const thread = Number.isInteger(root) && root > 0 ? { root } : undefined;
         if (answered && !(await claimOnce(answered))) return fail("That request was already answered.");
         const r = await append(
-          { type: "instruction", text, interrupt, ...withMentions(text), ...(cmd.via === "api" ? { via: "api" as const } : {}), ...(attachments.length ? { attachments } : {}), ...(handoff ? { handoff } : {}), ...(approval ? { approval } : {}), ...((c) => (c ? { card: c } : {}))(cleanPress(cmd.card)), ...(replaces !== undefined ? { replaces } : {}), ...(thread ? { thread } : {}), ...(cmd.board === true && !handoff && !approval ? { board: true as const } : {}) },
+          { type: "instruction", text, interrupt, ...withMentions(text), ...(cmd.via === "api" ? { via: "api" as const } : {}), ...(attachments.length ? { attachments } : {}), ...(handoff ? { handoff } : {}), ...(approval ? { approval } : {}), ...((c) => (c ? { card: c } : {}))(cleanPress(cmd.card)), ...(replaces !== undefined ? { replaces } : {}), ...(answers !== undefined ? { answers } : {}), ...(thread ? { thread } : {}), ...(cmd.board === true && !handoff && !approval ? { board: true as const } : {}) },
           { expectDriver: m.id, bumpEpoch: interrupt && laneRun.status === "running" },
         );
         if (!r.ok && answered) await release(answered);
@@ -854,6 +882,15 @@ export class SessionCore {
       case "decision.dismiss":
         return ok(state.lastSeq);
 
+      case "ask.dismiss": {
+        const ask = openAsks(state).find((a) => a.lane === lane && a.seq === Number(cmd.seq));
+        if (!ask) return fail("That isn't waiting any more.");
+        if (!owner && laneDriver?.id !== m.id && !canDriveLane(state, m.id, lane) && !(ask.kind === "question" && state.openQuestions[lane]?.to === m.id)) return deny("dismiss that");
+        // Its tool stands still on this one: with no answer it would for ever.
+        if (ask.live) return fail("The agent is waiting on this one right now. Answer it, or stop the agent.");
+        return (await this.clearAsk(sid, { lane, of: ask.seq, why: "" }, actor)) ? ok(state.lastSeq) : fail("That isn't waiting any more.");
+      }
+
       case "promote": {
         const sug = state.suggestions.find((s) => s.seq === cmd.seq);
         if (!sug) return fail("No such suggestion.");
@@ -1032,7 +1069,8 @@ export class SessionCore {
           // Pressed for by a person, so a Manual machine pushes and fetches too, as a commit's push does.
           : cmd.action === "push" || cmd.action === "force" ? { op: "push", ...(cmd.action === "force" ? { force: true } : {}), approved: true, approvedBy: m.id }
           : cmd.action === "fetch" || cmd.action === "sync" ? { op: cmd.action, approved: true, approvedBy: m.id }
-          : cmd.action === "abort" || cmd.action === "continue" || cmd.action === "merge" ? { op: cmd.action }
+          : cmd.action === "merge" ? { op: "merge", ...(cmd.sha !== undefined ? { expect: String(cmd.sha) } : {}) }
+          : cmd.action === "abort" || cmd.action === "continue" ? { op: cmd.action }
           : cmd.action === "discard" ? { op: "discard", paths: paths ?? [], untracked: !!cmd.untracked }
           : { op: cmd.action, paths: paths ?? [] };
         const gitDir = typeof cmd.dir === "string" && cmd.dir.trim() && !cmd.dir.includes("..") ? cmd.dir.trim().slice(0, 1000) : undefined;
@@ -1242,6 +1280,7 @@ export class SessionCore {
       // Approving a plan gives the agent its hands back, and says so in words it will read.
       case "plan.approve": {
         if (!state.options.planFirst) return fail("This session isn't in plan-first mode.");
+        if (cmd.plan !== undefined && Number(cmd.plan) !== latestPlan(await this.store.events(sid), lane)) return fail("That plan was replaced by a newer one. Look at the new one first.");
         const so = signoffStatus(state, lane, m.id);
         if (!so.ready) {
           if (so.changes.length) return fail(`${so.changes.map((c) => c.name).join(" and ")} asked for changes to the plan first.`);
@@ -1388,7 +1427,7 @@ export class SessionCore {
        */
       case "approval.answer": {
         const ask = state.approvals[lane];
-        if (!ask || ask.id !== cmd.id) return fail("That request was already answered, or isn't waiting any more.");
+        if (!ask || ask.id !== cmd.id) return fail(await this.overWords(sid, String(cmd.id)));
         // Whose answer counts (spec 28): in a room with several people, only whoever asked for the work answers its go-ahead; Friday's
         // own yes for a rule or a trust (goahead.trusted) is not a person's.
         if (state.options.team && Object.keys(state.members).length > 1) {
@@ -1423,7 +1462,7 @@ export class SessionCore {
         const approve = cmd.approve === true;
         // Their computer (computer.ts): only its host lets an agent use it, whoever owns or drives the session.
         const host = state.engines[lane];
-        if (approve && ask.hostsOwn && host?.hostId !== m.id) return fail(`Only ${host?.hostName ?? "the computer's owner"} can let an agent use their computer.`);
+        if (approve && ask.hostsOwn && host?.hostId !== m.id) return fail(`Only ${host?.hostName ?? "the computer's owner"} can ${ask.guard === "outside" ? "say yes to that" : "let an agent use their computer"}.`);
         const notYours = approve ? hostsYes(state, lane, m.id) : null;
         if (notYours) return fail(notYours);
         const answered = `answered:${sid}:${ask.id}`;
@@ -1706,8 +1745,10 @@ export class SessionCore {
         if (!canDriveLane(state, m.id, lane)) return deny("change how hard this agent thinks");
         const tool = state.engines[lane]?.tool;
         // Only a tool whose effort control was checked takes one, at its own levels, or an ACP tool at the levels it said it has
-        // (not Cursor or Friday Code).
-        const levels = effortLevelsOf(state.engines[lane]);
+        // (not Cursor or Friday Code). For a model it hasn't said them of yet (a new thread, a workflow's step), any: kept, looked at
+        // again as it says them, and only one the model has is sent to it.
+        const known = effortsFor(state.engines[lane], state.nextModels?.[lane] ?? state.engines[lane]?.model);
+        const levels = known ?? (tool && ACP_EFFORT_TOOLS.has(tool) ? ENGINE_EFFORTS : []);
         if (!levels.length) return fail("This agent doesn't take an effort level.");
         const effort = cmd.effort === "auto" || cmd.effort === null ? null : cmd.effort;
         // Checked as a string: it came off the wire, and "ultracode", "ultra", "none" or "minimal" are not offered.

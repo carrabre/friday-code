@@ -56,6 +56,8 @@ export function GitPanel({ state, sid, invite, send, me, lane }: { state: Sessio
   /** How many file rows are drawn: a few hundred at a time, so 3,000 changed files don't freeze the view (tough-11). */
   const [rowCap, setRowCap] = useState(ROWS_AT_ONCE);
   const [patches, setPatches] = useState<Record<string, DiffFile[] | "loading" | "none" | "failed">>({});
+  /** How many files each of those has past the 80 the runner sends. */
+  const [past, setPast] = useState<Record<string, number>>({});
   const openRef = useRef(open);
   openRef.current = open;
   const patchesRef = useRef(patches);
@@ -147,11 +149,13 @@ export function GitPanel({ state, sid, invite, send, me, lane }: { state: Sessio
     const [kind, ...rest] = open.split(":");
     const ref = rest.join(":");
     void (kind === "commit"
-      ? read<{ files: DiffFile[] }>("show", `&ref=${encodeURIComponent(ref)}`)
-      : read<{ files: DiffFile[] }>("gitdiff", `&staged=${kind === "staged" ? 1 : 0}&path=${encodeURIComponent(ref)}`)
+      ? read<{ files: DiffFile[]; rest?: { files: number } }>("show", `&ref=${encodeURIComponent(ref)}`)
+      : read<{ files: DiffFile[]; rest?: { files: number } }>("gitdiff", `&staged=${kind === "staged" ? 1 : 0}&path=${encodeURIComponent(ref)}`)
     ).then((got) => {
       // Nothing came back is not "nothing changed": said as a read that failed, with Try again (below).
-      if (!stale && alive.current) setPatches((p) => ({ ...p, [open]: got === null ? (Array.isArray(p[open]) ? p[open] : "failed") : got.files?.length ? got.files : "none" }));
+      if (stale || !alive.current) return;
+      if (got) setPast((p) => ({ ...p, [open]: got.rest?.files ?? 0 }));
+      setPatches((p) => ({ ...p, [open]: got === null ? (Array.isArray(p[open]) ? p[open] : "failed") : got.files?.length ? got.files : "none" }));
     });
     return () => void (stale = true);
   }, [open, looked, read]);
@@ -491,8 +495,9 @@ export function GitPanel({ state, sid, invite, send, me, lane }: { state: Sessio
                           <p className="muted small">No file changes in this commit.</p>
                         ) : (
                           // Closed until asked for (Arun, 2026-12-11: "make them be closed by default too"): the list of files is the answer first.
-                          got.map((f) => <DiffView key={f.path} path={f.path} status={f.status} lines={patchLines(f.patch)} defaultOpen={false} maxHeight={320} />)
+                          got.map((f) => <DiffView key={f.path} path={f.path} status={f.truncated ? `${f.status} · cut short` : f.status} total={f} lines={patchLines(f.patch)} defaultOpen={false} maxHeight={320} />)
                         )}
+                        {!!past[key] && <p className="muted small">{past[key]!.toLocaleString()} more file{past[key] === 1 ? "" : "s"} not shown.</p>}
                       </div>
                     )}
                   </li>

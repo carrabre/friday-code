@@ -25,8 +25,8 @@ const only = (v: unknown, keys: string[]): v is Record<string, unknown> => !!v &
 const plain = (group: unknown): boolean =>
   only(group, ["matcher", "hooks"]) && Array.isArray(group.hooks) && group.hooks.every((h: unknown) => only(h, ["type", "command", "timeout", "async", "statusMessage"]) && h.type === "command" && typeof h.command === "string");
 
-/** The person's own Stop hooks: none is an empty list; null when they can't be read, or aren't all plain commands. */
-export function ownStopHooks(file: string): unknown[] | null {
+/** The person's own hooks for an event: none is an empty list; null when they can't be read, or aren't all plain commands. */
+export function ownHooks(file: string, event: "Stop" | "PreToolUse"): unknown[] | null {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -37,16 +37,27 @@ export function ownStopHooks(file: string): unknown[] | null {
     const { hooks } = JSON.parse(text) as { hooks?: unknown };
     if (hooks === undefined) return [];
     if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) return null;
-    const stop = (hooks as { Stop?: unknown }).Stop;
-    if (stop === undefined) return [];
-    return Array.isArray(stop) && stop.every(plain) ? stop : null;
+    const own = (hooks as Record<string, unknown>)[event];
+    if (own === undefined) return [];
+    return Array.isArray(own) && own.every(plain) ? own : null;
   } catch {
     return null;
   }
 }
 
+/** Muse's setting for an event: the person's own hooks and then one that runs `command`. Undefined where theirs can't be kept. */
+function withOwn(event: "Stop" | "PreToolUse", settings: string, command: string, timeout: number, matcher?: string): { args: string[] } | undefined {
+  const own = ownHooks(settings, event);
+  return own ? { args: ["-c", `hooks.${event}=${JSON.stringify([...own, { ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command, timeout }] }])}`] } : undefined;
+}
+
 /** How one turn's Muse is started with the hook, or undefined for one that goes without. `command` runs the script. */
 export function museHook(command: string, settings: string): { args: string[]; env: Record<string, string> } | undefined {
-  const own = ownStopHooks(settings);
-  return own ? { args: ["-c", `hooks.Stop=${JSON.stringify([...own, { hooks: [{ type: "command", command, timeout: HOOK_S }] }])}`], env: {} } : undefined;
+  const made = withOwn("Stop", settings, command, HOOK_S);
+  return made && { ...made, env: {} };
 }
+
+/** Its tools that run a command, and any connector's. */
+const MUSE_COMMANDS = "bash|bash_input|monitor|mcp__.*";
+/** The same for the hook before a command (screen-way.ts). */
+export const museScreenHook = (command: string, timeout: number, settings: string) => withOwn("PreToolUse", settings, command, timeout, MUSE_COMMANDS);

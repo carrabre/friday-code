@@ -49,6 +49,11 @@ export interface TalkProps {
    * the end button sends them to it as one message (onSend), starting only the others (onStart).
    */
   thread?: TalkThread;
+  /**
+   * On a crew mate's page: the talk is with that mate. Nothing is split into jobs; what you said goes to it as one message (onSend),
+   * at the button, or at a pause when "send when you stop" is on (Settings › Voice).
+   */
+  mate?: string;
   /** Sends the thread's jobs as one message, the way a typed one is sent. Says what went wrong, or null when it went. */
   onSend?: (text: string) => Promise<string | null>;
 }
@@ -325,6 +330,7 @@ export function Talk(p: TalkProps) {
       const quiet = sawLevel.current ? at - lastLoud.current : still;
       if (turnOver({ heard: said, quietMs: quiet, stillMs: still })) {
         asked.current = said;
+        if (live.current.p.mate) return void (voicePrefs().send && sayRef.current());
         setHeard({ settled: said, live: "" });
         void ask(said);
       }
@@ -361,6 +367,27 @@ export function Talk(p: TalkProps) {
   };
 
   const questions = jobs.filter((j) => j.ask).length;
+
+  /** To the mate: all that was said, as one message. The microphone is let go first, so it never hears an answer read aloud. */
+  const sayIt = async () => {
+    const text = all();
+    if (!text || starting || !p.onSend) return;
+    setStarting(true);
+    stopAll();
+    const err = await p.onSend(text);
+    setStarting(false);
+    if (!err) return p.onEnd();
+    // Kept, to send again.
+    committed.current = text;
+    heardText.current = "";
+    asked.current = text;
+    over.current = false;
+    setNote({ text: err, bad: true });
+    setPhase("starting");
+    void listen();
+  };
+  const sayRef = useRef(sayIt);
+  sayRef.current = sayIt;
 
   const startJobs = async () => {
     if (!jobs.length || starting || questions) return;
@@ -407,7 +434,7 @@ export function Talk(p: TalkProps) {
 
   if (done)
     return (
-      <div className="tk tk-sent" role="region" aria-label="Talk to Friday">
+      <div className="tk tk-sent" role="region" aria-label={`Talk to ${p.mate ?? "Friday"}`}>
         <p className="tk-sent-line" role="status" aria-live="polite">
           <Icon name="check" size={14} />
           <span>{done}</span>
@@ -445,7 +472,7 @@ export function Talk(p: TalkProps) {
   const action = problem?.kind === "no-answer" || problem?.kind === "stopping" ? "Try again" : problem?.kind === "cant-hear" && canOpenMicSettings() ? "Open mic settings" : "";
 
   return (
-    <div className="tk" role="region" aria-label="Talk to Friday">
+    <div className="tk" role="region" aria-label={`Talk to ${p.mate ?? "Friday"}`}>
       <div className={`tk-well is-${well.key}`}>
         <span className="tk-rec" aria-hidden="true" />
         <span className="tk-state" aria-live="polite">
@@ -478,7 +505,7 @@ export function Talk(p: TalkProps) {
           ) : phase === "offer" || phase === "downloading" ? (
             "Hearing needs Friday's speech model on this computer."
           ) : (
-            "Say what you want worked on, and who should take it."
+            p.mate ? `Say what you want to tell ${p.mate}.` : "Say what you want worked on, and who should take it."
           )}
         </p>
         {note && (
@@ -592,8 +619,8 @@ export function Talk(p: TalkProps) {
         <button type="button" className="tk-cancel" onClick={end} aria-label="Cancel the talk">
           <kbd>Esc</kbd> <span className="tk-cancel-w">to cancel</span>
         </button>
-        <button type="button" className="tk-start" disabled={!jobs.length || starting || questions > 0} onClick={() => void startJobs()}>
-          {endLabel}
+        <button type="button" className="tk-start" disabled={starting || (p.mate ? !heard.settled && !heard.live : !jobs.length || questions > 0)} onClick={() => void (p.mate ? sayIt() : startJobs())}>
+          {p.mate ? (starting ? "Sending…" : `Send to ${p.mate}`) : endLabel}
         </button>
       </div>
     </div>

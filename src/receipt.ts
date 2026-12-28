@@ -186,6 +186,8 @@ export const TEST_CMD: { test(command: string): boolean } = { test: (c) => !!c &
 /** Joined so the exit status is the last command's, or deliberately ignored: `npm test; git diff`, `pytest || true`, `a & b`. */
 // A single pipe too: `npm test | tail -40` exits with tail's 0 whatever the tests did (Arun, 2026-11-13: "air tight").
 const CHAINED = /;|\n|\|\||(?<!\|)\|(?!\|)|(?<![&|])&(?![&>])/;
+/** Whether a command's exit status is its own, so a pass is one: false for `npm test || true` and `npm test | tail`. */
+export const ownStatus = (command: string): boolean => !CHAINED.test(command);
 /** What a test run prints when it did not pass, in the runners people use. */
 const FAILED_OUTPUT = /npm (?:ERR!|error)\b|^\s*(?:Uncaught )?\w*Error(?: \[[\w-]+\])?:|\b[1-9]\d* (?:failed|failing)\b|^\s*FAIL(?:ED)?\b|\bexit(?:ed)? (?:with )?code [1-9]/im;
 
@@ -201,6 +203,8 @@ export function testFailedInChain(command: string | undefined, output: string): 
 }
 
 /** The gate's answers (runtime.ts commandGate) when a command is put to a person rather than run. */
+/** Refused before it ran, as the person keeps agents off the screen (screen-commands.ts screenOffWords): their setting at work, nothing to fix. */
+export const SCREEN_OFF = /^.{0,80}Not run \([^)\n]*\): the person has "Let agents use the screen" off/;
 const ASKED = /^(That command needs a person's approval first|Still waiting for their answer|They said not to run that command|That command is \d+ characters)/;
 
 /**
@@ -214,7 +218,7 @@ const ASKED = /^(That command needs a person's approval first|Still waiting for 
  * person's message (Send now) neither passed nor failed.
  */
 export function commandFailed(r: { name: string; output: string; isError: boolean; cut?: boolean }): boolean | null {
-  if (r.cut) return null;
+  if (r.cut || SCREEN_OFF.test(r.output)) return null;
   if (/^(run_command|run_background|show_preview)$/.test(r.name) && ASKED.test(r.output)) return null;
   return r.name === "run_command" && !/^(?:\$ |Timed out after)/.test(r.output) ? null : r.isError;
 }

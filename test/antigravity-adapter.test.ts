@@ -148,7 +148,7 @@ test("`agy models` is read as its ACP model option names them: one model, whatev
   ].join("\n");
   const session = JSON.parse(readFileSync(new URL("./fixtures/antigravity/manual-command.json", import.meta.url), "utf8")).find((f: any) => f.frame?.result?.configOptions).frame.result;
   const option = session.configOptions.find((o: any) => o.category === "model");
-  assert.deepEqual(antigravityModels(printed), option.options.map((o: any) => ({ id: o.value, label: o.name })));
+  assert.deepEqual(antigravityModels(printed), option.options.map((o: any) => ({ id: o.value, label: o.name, efforts: o.value === "gemini-3.8-flash" ? ["low", "medium", "high"] : [] })));
   assert.deepEqual(antigravityModels("Error: Please sign in to view available models."), []);
 });
 
@@ -177,7 +177,7 @@ test("a turn: initialize, session/new in the folder, its model and thinking leve
   });
   assert.deepEqual([a.last().method, a.last().params], ["session/set_config_option", { sessionId: "s1", configId: "model", value: "gemini-4-argon" }]);
   const levels = a.answer({ configOptions: [model("gemini-4-argon"), thinking()] });
-  assert.deepEqual(levels.find((o) => o.kind === "efforts"), { kind: "efforts", list: ["low", "medium", "high", "xhigh", "max"] }, "Extra is Friday's xhigh");
+  assert.deepEqual(levels.find((o) => o.kind === "efforts"), { kind: "efforts", models: { "gemini-4-argon": ["low", "medium", "high", "xhigh", "max"] } }, "Extra is Friday's xhigh");
   assert.deepEqual([a.last().method, a.last().params], ["session/set_config_option", { sessionId: "s1", configId: "thinking_level", value: "extra" }]);
   a.answer({ configOptions: [model("gemini-4-argon"), thinking("extra")] });
   assert.equal(a.last().method, "session/prompt", "default is left as it is outside Plan");
@@ -311,7 +311,7 @@ test("recorded (1.5.2): Manual puts its command to you, allowed it runs, and the
   const r = replay("manual-command", { prompt: "Run the shell command: echo FRIDAY_AGY_CMD — then reply with exactly what it printed.", mode: "edits" });
   const models = r.outs.find((o) => o.kind === "models");
   assert.deepEqual(models?.kind === "models" && models.list.map((m) => m.id), ["gemini-3.8-flash", "claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"]);
-  assert.deepEqual(r.outs.find((o) => o.kind === "efforts"), { kind: "efforts", list: ["low", "medium", "high"] });
+  assert.deepEqual(r.outs.find((o) => o.kind === "efforts"), { kind: "efforts", models: { "gemini-3.8-flash": ["low", "medium", "high"] } });
   const ask = r.outs.find((o) => o.kind === "ask");
   assert.ok(ask?.kind === "ask" && ask.tool === "shell" && ask.input.command === "echo FRIDAY_AGY_CMD", "the command is put to a person");
   const ran = r.outs.find((o) => o.kind === "result");

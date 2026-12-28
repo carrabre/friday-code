@@ -116,8 +116,57 @@ export function heldByPerson(events: SessionEvent[], lane: string): boolean {
 }
 
 /**
+ * The Stop a person pressed that the agent on `lane` still stands at: its own (run.pause, run.cancel) with no turn since, or the crew
+ * page's (crew.stopped), which names the idle ones too. Let go by their one press (holds.lifted); Stop all also by their next word to the
+ * lead or to everyone, as a hold is, since that is the whole crew's work.
+ */
+export function standingStop(events: readonly SessionEvent[], lane: string): SessionEvent | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    const b = e.body;
+    if (b.type === "holds.lifted" && (!b.lanes || b.lanes.includes(lane))) return undefined;
+    if (b.type === "crew.stopped" && b.lanes.includes(lane)) {
+      if (!b.all) return e;
+      const lead = leadOf(events);
+      return events.slice(i + 1).some((x) => x.body.type === "instruction" && x.actor.kind === "human" && !asksToStop(x.body.text) && ((!!lead && (x.lane ?? MAIN_LANE) === lead) || toEveryone(x.body.text))) ? undefined : e;
+    }
+    if ((e.lane ?? MAIN_LANE) !== lane || !b.type.startsWith("run.") || b.type === "run.checkpoint") continue;
+    return (b.type === "run.pause" || b.type === "run.cancel") && e.actor.kind === "human" ? e : undefined;
+  }
+  return undefined;
+}
+/** A person stopped the agent on `lane` and it hasn't run since: Friday starts nothing on it. */
+export const stoppedByPerson = (events: readonly SessionEvent[], lane: string): boolean => !!standingStop(events, lane);
+/** The board was posted, or a person moved one of its tasks, since the Stop: its hand-outs are that, not Friday going on by itself. */
+const boardMoved = (events: readonly SessionEvent[], stop: SessionEvent) => events.some((e) => e.seq > stop.seq && (e.body.type === "board.posted" || (e.body.type.startsWith("board.") && e.actor.kind === "human")));
+/** Whether the board may hand the agent on `lane` a task: not one a person stopped, until the board moves again. */
+export function takesBoard(events: readonly SessionEvent[], lane: string): boolean {
+  const stop = standingStop(events, lane);
+  return !stop || boardMoved(events, stop);
+}
+/** An agent's end that a person made: its Stop, its work cancelled, or the crew page's Stop while it waited to go on (its limit, a try again). */
+export const endedByPerson = (e: SessionEvent | undefined): boolean => (e?.body.type === "run.pause" || e?.body.type === "run.cancel" || e?.body.type === "crew.stopped") && e.actor.kind === "human";
+/** The same, for the agent on `lane`. */
+export const stopsOn = (e: SessionEvent, lane: string): boolean => endedByPerson(e) && (e.body.type === "crew.stopped" ? e.body.lanes.includes(lane) : (e.lane ?? MAIN_LANE) === lane);
+
+/**
+ * Whether this may start an agent a person stopped: another agent's own words, written after the Stop (a stopped agent stays
+ * reachable: Arun, 2026-10-20, "all of the agents should be on standby and ready"), and what a person set going (a routine, a press).
+ * Not what Friday sends by itself: its nudges, reports and answers, a check that failed, a message it held.
+ */
+function startsStopped(events: readonly SessionEvent[], e: SessionEvent | undefined, stop: SessionEvent): boolean {
+  if (e?.body.type !== "instruction" || e.seq < stop.seq) return false;
+  const { mesh, peer, hop, keepGoing, verify, check, agreement } = e.body;
+  if (mesh?.board) return boardMoved(events, stop);
+  if (mesh) return !mesh.carriedFrom && !mesh.sentAt && !mesh.re && !mesh.batch && mesh.fromName !== "Friday";
+  if (peer) return !peer.sentAt && !peer.re && !peer.after;
+  return hop === undefined && !keepGoing && verify === undefined && !check && !agreement;
+}
+
+/**
  * What of the queue on `lane` may start a turn: none of it while the agent is on hold and all of it is the other agents' or
- * Friday's (2026-10-27 audit: a hold stopped Friday's nudges, but a teammate's message or the lead's report batch still woke it).
+ * Friday's (2026-10-27 audit: a hold stopped Friday's nudges, but a teammate's message or the lead's report batch still woke it);
+ * nor after a person's Stop, when nothing in it was sent to it since (startsStopped).
  * It waits there, and goes with the next turn a person starts.
  */
 export function runnableQueue(events: SessionEvent[], lane: string, queued: number[]): number[] {
@@ -125,5 +174,7 @@ export function runnableQueue(events: SessionEvent[], lane: string, queued: numb
   const bySeq = new Map<number, SessionEvent>();
   for (let i = events.length - 1; i >= 0 && bySeq.size < queued.length; i--) if (queued.includes(events[i]!.seq)) bySeq.set(events[i]!.seq, events[i]!);
   if (queued.some((q) => bySeq.get(q)?.actor.kind === "human")) return queued;
+  const stop = standingStop(events, lane);
+  if (stop && !queued.some((q) => startsStopped(events, bySeq.get(q), stop))) return [];
   return heldByPerson(events, lane) ? [] : queued;
 }

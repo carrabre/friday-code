@@ -260,3 +260,30 @@ test("an automation with no folder keeps one folder for every run, a new one onl
   const elsewhere = await keptProject(path.join(home, "Desktop", "x"), "nightly report", { ...ctx, runners: new Map() } as typeof ctx);
   assert.equal(path.dirname(elsewhere), path.join(home, "Friday", "Projects"));
 });
+
+test("a parked copy whose branch moved on gets its work back on top, all of it, or keeps it on its ref", async () => {
+  const repo = monorepo("moved");
+  const work = async (name: string, file: string) => {
+    const lane = await addWorktree(repo, name);
+    const branch = git(lane.path, "rev-parse", "--abbrev-ref", "HEAD");
+    writeFileSync(path.join(lane.path, file), "mine\n");
+    assert.ok(await dropWorktree(lane.path, true));
+    // Somebody commits to the branch while its folder is away.
+    const other = path.join(path.dirname(lane.path), `${name}-other`);
+    git(repo, "worktree", "add", "-q", other, branch);
+    writeFileSync(path.join(other, "theirs.txt"), "theirs\n");
+    git(other, "add", ".");
+    git(other, "commit", "-qm", "moved on");
+    git(repo, "worktree", "remove", "--force", other);
+    return lane.path;
+  };
+  const a = await work("ahead", "mine.txt");
+  assert.equal(await restoreLane(a, repo, undefined, true), a);
+  assert.deepEqual([readFileSync(path.join(a, "mine.txt"), "utf8"), readFileSync(path.join(a, "theirs.txt"), "utf8")], ["mine\n", "theirs\n"]);
+  assert.equal(git(a, "status", "--porcelain"), "?? mine.txt");
+  // The same file on both sides: never half of it, and never lost.
+  const b = await work("clash", "theirs.txt");
+  await assert.rejects(restoreLane(b, repo, undefined, true), /kept on refs\/friday\/saved\//);
+  assert.ok(!existsSync(b), "no copy that looks like the work");
+  assert.ok(git(repo, "for-each-ref", "--format=%(refname)", "refs/friday/saved/").startsWith(`refs/friday/saved/${path.basename(b)}/`));
+});

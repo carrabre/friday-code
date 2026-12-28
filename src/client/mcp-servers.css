@@ -234,3 +234,11 @@ html.dark .mdir-mark.mdir-own { background: color-mix(in srgb, var(--ink) 8%, va
 .mdir-state.ok { color: var(--green); }
 .mdir-state.bad { color: var(--red); }
 .mdir-foot { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 16px; }
+
+/* Email and Calendar (Mailbox.tsx): the accounts connected, each its own row, and the servers of a provider Friday doesn't know. */
+.mbox-list .mdir-how { margin-left: auto; }
+.mbox-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mbox-why { margin: 0 12px 10px; }
+.mbox-add, .mbox-seg, .mbox-pill { align-self: flex-start; }
+.mbox-servers { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 10px 8px; }
+.mbox-servers input { min-width: 0; width: 100%; }

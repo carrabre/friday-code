@@ -190,6 +190,30 @@ test("a mate's suggestions end to end: cards, Add, Not now held 14 days, facts a
   assert.doesNotMatch(await memory(), /Priya/);
   assert.match((await tool("forget", { what: "priya" })).output, /Nothing in your memory/);
 
+  // For every mate (crew-facts.ts): saved once for the crew, replaced in place, undone from its line, forgotten by any of them.
+  assert.equal((await post(`/api/teammates/${ivy.id}/facts-ask`, { mode: "never" })).status, 200);
+  const crew = async () => (await fetch(`${app.url}/api/teammates/${ivy.id}/knowledge`, { headers: local }).then((r) => r.json() as Promise<{ crew: { id: string; text: string }[] }>)).crew.map((f) => f.text);
+  assert.match((await tool("propose_memory", { text: "Downloads come from GitHub releases", everyone: true })).output, /whole crew/);
+  assert.match((await tool("propose_memory", { text: "Downloads come from GitHub releases, without update checks", everyone: true, replaces: "downloads come from" })).output, /whole crew/);
+  assert.deepEqual(await crew(), ["Downloads come from GitHub releases, without update checks"]);
+  assert.doesNotMatch(await memory(), /GitHub releases/, "not in its own memory too");
+  const line = (await events()).at(-1)!;
+  assert.ok(line.body.type === "mate.learned" && line.body.crew && line.body.change.startsWith("crew-"));
+  assert.match((await tool("list_memory", {})).output, /everyone in the crew knows:\n- Downloads come from/);
+  const undone = await post(`/api/teammates/${ivy.id}/memory/undo`, { change: line.body.type === "mate.learned" ? line.body.change : "", sid: team.sid, seq: line.seq });
+  assert.equal(undone.status, 200, JSON.stringify(undone.json));
+  assert.deepEqual(await crew(), ["Downloads come from GitHub releases"], "undo puts back what it replaced");
+  assert.match((await tool("forget", { what: "github releases" })).output, /for the whole crew/);
+  assert.deepEqual(await crew(), []);
+  // One about money asks first, and its Add saves it for everyone.
+  assert.equal((await post(`/api/teammates/${ivy.id}/facts-ask`, { mode: "people" })).status, 200);
+  assert.match((await tool("propose_memory", { text: "Sam approves refunds over $500", everyone: true })).output, /card/);
+  const shared = (await cards()).at(-1)!.body as { id: string; title?: string };
+  assert.match(shared.title ?? "", /every mate/);
+  assert.deepEqual(await crew(), []);
+  assert.equal((await post(`/api/teammates/${ivy.id}/suggestions/${shared.id}/add`, { sid: team.sid, lane: ivy.lane })).status, 200);
+  assert.deepEqual(await crew(), ["Sam approves refunds over $500"]);
+
   // A rule: Add saves it into the mate's rules (a place becomes a scope); one for a kind that is never a standing rule is refused.
   // An always-allow with no place is refused (spec 28 audit N-004): "outside" and nowhere in particular is never saved from a suggestion.
   const unscoped = await tool("propose_rule", { what: "outside", answer: "allow" });

@@ -60,6 +60,8 @@ export interface CatalogEntry {
    * the same machine, and the URL has to be editable for anything else.
    */
   local?: boolean;
+  /** Friday's own (mailbox/service.ts): connected with an app password on this computer, so only the open-source edition has it. */
+  own?: true;
   category: Category;
 }
 
@@ -126,6 +128,26 @@ export const MCP_CATALOG: CatalogEntry[] = [
   },
 
   // ── Email and calendar ─────────────────────────────────────────────
+  {
+    id: "email",
+    name: "Email",
+    mark: "mail",
+    blurb: "Gmail, iCloud, Fastmail, Yahoo and others. Find, read and draft; sending asks you each time.",
+    url: "friday:email",
+    auth: "token",
+    own: true,
+    category: "Email and calendar",
+  },
+  {
+    id: "calendar",
+    name: "Calendar",
+    mark: "calendar",
+    blurb: "Any calendar by its private link, or iCloud and Fastmail. See what's on; adding asks you each time.",
+    url: "friday:calendar",
+    auth: "token",
+    own: true,
+    category: "Email and calendar",
+  },
   {
     id: "gmail",
     logo: "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png",
@@ -791,6 +813,18 @@ export const MCP_CATALOG: CatalogEntry[] = [
     category: "Design and content",
   },
   {
+    id: "martllm",
+    name: "MartLLM",
+    domain: "martllm.com",
+    mark: "globe",
+    blurb: "Make videos, pictures, music and speech from one account.",
+    // Checked 2026-12-25: answers 401 with resource_metadata, and its sign-in registers this app on the fly
+    // (PKCE, token_endpoint_auth_method none). Generating spends the account's MartLLM balance.
+    url: "https://api.martllm.com/mcp/connect",
+    auth: "oauth",
+    category: "Design and content",
+  },
+  {
     id: "sourcegraph",
     name: "Sourcegraph",
     domain: "sourcegraph.com",
@@ -1144,6 +1178,16 @@ export const MCP_CATALOG: CatalogEntry[] = [
     mark: "file",
     blurb: "Forms and submissions in Jotform.",
     url: "https://mcp.jotform.com/",
+    auth: "oauth",
+    category: "Files and docs",
+  },
+  {
+    id: "questionpunk",
+    name: "QuestionPunk",
+    domain: "questionpunk.com",
+    mark: "file",
+    blurb: "Surveys, AI interviews and their responses in QuestionPunk.",
+    url: "https://app.questionpunk.com/api/v1",
     auth: "oauth",
     category: "Files and docs",
   },

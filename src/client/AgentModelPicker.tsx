@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from "react";
 import { StarIcon } from "lucide-react";
 import { dragEnds } from "./drag-end.js";
 import { isOwnModel } from "../own-model-id.js";
 import { ownName, useOwnModels, useOwnModelsLive } from "./ownModelStore.js";
-import { ENGINE_MODEL_INFO, ENGINE_NAMES, ENGINE_TOOLS, ungated, type EngineEffort, type EngineTool, type Thinking } from "../types.js";
+import { ENGINE_NAMES, ENGINE_TOOLS, type EngineEffort, type EngineTool, type Thinking } from "../types.js";
 import { gateOpen } from "./model-gates.js";
 import { checkMythos, useMythos } from "./mythos.js";
 import { localWord, startForUse, useLocalRunning } from "./localModelStore.js";
@@ -11,7 +11,7 @@ import { shortModelLabel, shortModelName } from "../model-label.js";
 import { useRailLimits } from "./gauge.js";
 import type { Plan } from "../plan-types.js";
 import { EngineMark, VendorMark } from "./BrandMarks.js";
-import { ModelNameInput, useEngineModelInfo } from "./EngineModelPill.js";
+import { ModelNameInput, useEngineModelInfo, useEngineModelLists } from "./EngineModelPill.js";
 import { Icon } from "./icons.js";
 import type { Identity } from "./storage.js";
 import { isLocal, planLimits, startTeam } from "./edition.js";
@@ -317,6 +317,11 @@ export function AgentModelPicker({
     }, [acctOpen]);
     // What the rail shows (Favourites, your keys and local models, or the chosen tool's models) and your starred models.
     const [browse, setBrowse] = useState<"fav" | "own" | "more" | EngineTool | "">(engine);
+    // A tool looked at before it is picked (browseFirst) shows the models this computer says it has, not only the ones Friday knows:
+    // Antigravity, Grok and every other ACP tool showed an empty list there, so a crew mate couldn't be put on one (issue 69).
+    const looked = useMemo(() => ENGINE_TOOLS.filter((t) => t === browse && t !== engine), [browse, engine]);
+    const listOf = useEngineModelLists(looked, identity);
+    const modelsOf = (t: EngineTool) => (t === engine ? cliModels : listOf(t));
     // Local models Friday starts itself: which are running, while the picker is open ("Start and use" on the rest).
     const localNow = useLocalRunning(identity, own.some((m) => !!m.launch));
     // Your own models asked again while it's open: one started a moment ago is offered here (not on a timer while closed).
@@ -618,8 +623,8 @@ export function AgentModelPicker({
     const markOf = (t: string, size = 14) => (t === "" ? <Icon name="key" size={size} /> : <EngineMark tool={t as EngineTool} size={size} />);
     /** A model's label wherever it is listed: this tool's live list, the catalogue, or your own models. */
     const nameOf = (t: string, id: string) =>
-      t === "" ? ((m) => (m ? shortModelName(m.model) : fridaySide.label(id)))(own.find((m) => m.choice === id)) : ((t === engine ? cliModels : ENGINE_MODEL_INFO[t as EngineTool] ?? []).find((m) => m.id === id)?.label ?? id);
-    const blurbOf = (t: string, id: string) => (t === "" ? "" : ((t === engine ? cliModels : ENGINE_MODEL_INFO[t as EngineTool] ?? []).find((m) => m.id === id)?.blurb ?? ""));
+      t === "" ? ((m) => (m ? shortModelName(m.model) : fridaySide.label(id)))(own.find((m) => m.choice === id)) : (modelsOf(t as EngineTool).find((m) => m.id === id)?.label ?? id);
+    const blurbOf = (t: string, id: string) => (t === "" ? "" : (modelsOf(t as EngineTool).find((m) => m.id === id)?.blurb ?? ""));
 
     // Your own models by where they run, each by its exact model id: "Ollama · this computer", "Anthropic · your key".
     const ownGroups = () => {
@@ -643,7 +648,7 @@ export function AgentModelPicker({
      * 2026-11-19: "it shouldnt repeat"), and its first group headed, so its models don't read as more favourites.
      */
     const toolList = (t: EngineTool, starred?: Set<string>) => {
-      const list = (t === engine ? cliModels : ungated(ENGINE_MODEL_INFO[t], gateOpen)).filter((m) => !starred?.has(`${t}|${m.id}`));
+      const list = modelsOf(t).filter((m) => !starred?.has(`${t}|${m.id}`));
       const out: ReactElement[] = [];
       let label: string | null = starred ? "Models" : null;
       let rows: (ReactElement | false)[] = [];
@@ -664,7 +669,7 @@ export function AgentModelPicker({
     // Typed in the search: every tool's models and your own, not only those of the tool shown.
     const everywhere = () => (
       <>
-        {[...here, ...away].map((t) => group(ENGINE_NAMES[t], (t === engine ? cliModels : ungated(ENGINE_MODEL_INFO[t], gateOpen)).filter((m) => m.id !== "auto").map((m) => line(t, m.id, m.label, wordOf(m.blurb, m.id), cliOn(t, m.id), markOf(t), `${ENGINE_NAMES[t]} ${m.label} ${m.id}`)), `q:${t}`))}
+        {[...here, ...away].map((t) => group(ENGINE_NAMES[t], modelsOf(t).filter((m) => m.id !== "auto").map((m) => line(t, m.id, m.label, wordOf(m.blurb, m.id), cliOn(t, m.id), markOf(t), `${ENGINE_NAMES[t]} ${m.label} ${m.id}`)), `q:${t}`))}
         {ownOffered && ownGroups()}
       </>
     );
@@ -827,7 +832,7 @@ export function AgentModelPicker({
                 {addOwn}
               </>
             ) : coming ? (
-              toolList(coming)
+              modelsOf(coming).length > 0 ? toolList(coming) : line(coming, "", "Its default model", "", false, null, ENGINE_NAMES[coming])
             ) : (
               <>
                 {modelOnly && favRows.some(Boolean) && group("Favourites", favRows, "favs")}
@@ -853,7 +858,8 @@ export function AgentModelPicker({
             )}
           </div>
         </div>
-        {levels && (
+        {/* The tool in use's own, so not under the models of another only being looked at. */}
+        {levels && !(browseFirst && coming) && (
           <div className="mpc-foot">
             <span className="mpc-foot-k">{reasoning ? "Reasoning" : "Effort"}</span>
             <div className="mpc-seg" role="radiogroup" aria-label={reasoning ? "Reasoning" : "Effort"} title={reasoning ? undefined : "Higher effort thinks longer and uses more of the tool's plan."}>
@@ -865,7 +871,7 @@ export function AgentModelPicker({
             </div>
           </div>
         )}
-        {routing}
+        {!(browseFirst && coming) && routing}
       </div>,
     );
   }

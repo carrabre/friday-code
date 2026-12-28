@@ -183,6 +183,10 @@ test("only routes with a credential of their own, or nothing private, answer wit
     ["DELETE", "/api/local/backdrops/f/abc/x.png"],
     ["POST", "/chunks/app.js"],
     ["GET", "/api/outside/call"],
+    ["GET", "/api/mailbox"],
+    ["POST", "/api/mailbox/connect"],
+    ["GET", "/api/mailbox/mcp/0123456789ab"],
+    ["POST", "/api/mailbox/mcp/../connect"],
     ["GET", "/api/runner/file.png"],
   ] as const)
     assert.ok(!keylessRoute(m, p, q()), `${m} ${p}`);

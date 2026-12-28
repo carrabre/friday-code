@@ -13,6 +13,38 @@ import { SetDialog, SetRow } from "../settings/kit.js";
 import { eng, openEng } from "./eng-api.js";
 import "./eng.css";
 
+/** The sign-ins the person had Friday remember for its crew's browser (browser-logins.ts): which sites, as whom, and Remove. */
+function SavedLogins() {
+  const [list, setList] = useState<{ host: string; user: string; bad?: boolean }[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const read = (init?: RequestInit, q = "") =>
+    void fetch(`/api/browser-logins${q}`, init)
+      .then(async (r) => r.ok && setList(((await r.json()) as { logins: { host: string; user: string; bad?: boolean }[] }).logins))
+      .catch(() => {});
+  useEffect(() => read(), []);
+  return (
+    <>
+      <SetRow label="Saved sign-ins" setting="saved-logins" help="Sites your crew is signed in to by Friday, because you ticked Remember it. Passwords are sealed with this computer's own store and no agent ever sees one." meta={list?.length ? `${list.length} ${list.length === 1 ? "site" : "sites"}` : "None yet"}>
+        {!!list?.length && (
+          <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+            Manage
+          </Button>
+        )}
+      </SetRow>
+      <SetDialog open={open} onOpenChange={setOpen} title="Saved sign-ins" sub="Removing one here doesn't sign you out of the site.">
+        {list?.map((l) => (
+          <SetRow key={l.host} label={l.host} sub={l.bad ? `${l.user}, didn't work last time` : l.user}>
+            <Button variant="outline" size="sm" aria-label={`Remove ${l.host}`} onClick={() => read({ method: "DELETE" }, `?host=${encodeURIComponent(l.host)}`)}>
+              Remove
+            </Button>
+          </SetRow>
+        ))}
+        {!list?.length && <p className="eng-quiet">None left.</p>}
+      </SetDialog>
+    </>
+  );
+}
+
 export function SafeRows() {
   const [mine, setMine] = useState<string[] | null>(null);
   const [gh, setGh] = useState<GithubStatus | null>(null);
@@ -40,6 +72,7 @@ export function SafeRows() {
   return (
     <>
       <SetRow label="Your own accounts only" setting="own-accounts" help="Each coding tool runs on its own sign-in on this computer, and GitHub as you. Friday never switches accounts or borrows another's." meta={gh?.connected && gh.login ? `GitHub as ${gh.login}` : undefined} />
+      <SavedLogins />
       <SetRow label="Protected paths" setting="protected-paths" help="Migrations, infrastructure, CI and CODEOWNERS, plus the repo's .friday/protected and yours. A push Friday makes on its own that touches one waits for you." meta={mine?.length ? `${mine.length} of yours` : undefined}>
         <Button variant="outline" size="sm" onClick={() => (setText((mine ?? []).join("\n")), setOpen(true))}>
           Edit

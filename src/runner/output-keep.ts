@@ -41,6 +41,22 @@ export function headTail(s: string, max = LOG_MAX, head = HEAD): string {
   return `${s.slice(0, a)}\n…[${lines.toLocaleString("en-US")} lines, ${middle.length.toLocaleString("en-US")} chars not shown here: the whole output is kept]\n${s.slice(b).replace(/^\n/, "")}`;
 }
 
+/**
+ * The most of one answer the session keeps, in characters. More than a result's: it is what the person reads, and the hub cut one at
+ * 20,000 without a word, so a long plan or report lost its end (2026-12-27).
+ */
+export const MESSAGE_MAX = 100_000;
+
+/** An answer as it is sent and kept: whole, or its beginning with how much of it isn't here (a tool that said a whole file). */
+export function messageText(s: string): string {
+  if (s.length <= MESSAGE_MAX) return s;
+  const end = (n: number) => `\n\n…[${n.toLocaleString("en-US")} more characters not kept: this answer was too long]`;
+  // Never between the two halves of one character (an emoji): the page would show a broken one.
+  let at = MESSAGE_MAX - end(s.length).length;
+  if (/[\uD800-\uDBFF]/.test(s[at - 1]!)) at--;
+  return s.slice(0, at) + end(s.length - at);
+}
+
 /** Tokens, keys and .env values masked: the shapes the secret scanners look for (secrets.ts), cheap enough for megabytes. */
 const SECRET = [
   /\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,})/g,

@@ -1,8 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { EngineTool } from "../types.js";
-import { ADAPTERS, childEnv, findBin, launcher, modelMenu, piModelList, runCli, type TurnSpec } from "./adapters.js";
+import type { EngineEffort, EngineTool } from "../types.js";
+import { ADAPTERS, childEnv, findBin, launcher, levelsIn, modelEfforts, modelMenu, piModelList, runCli, type TurnSpec } from "./adapters.js";
 import { spawnCli } from "./spawn-cli.js";
 
 /**
@@ -11,16 +11,17 @@ import { spawnCli } from "./spawn-cli.js";
  * a box to type a name in. Now the picker asks, and this answers:
  *
  * - Kilo and OpenCode list theirs with `models` (provider/model, the ids their ACP `model` option takes), signed in or not:
- *   no conversation is opened, so nothing lands in their history. Orca reads OpenCode's the same way.
+ *   no conversation is opened, so nothing lands in their history. With `--verbose` each comes
+ *   with its details, the `variants` its ACP effort setting offers among them.
  * - Any other ACP tool is asked as T3 Code and Orca ask: a conversation opened and closed in an empty folder of Friday's own,
  *   with nothing said in it, and its `model` option (or older `models` list) read.
  *
  * Either way the list is the tool's, and the one it gives when a real conversation opens replaces it (runner rememberModels).
  */
-export type ListedModel = { id: string; label: string; group?: string };
+export type ListedModel = { id: string; label: string; group?: string; /** Its effort levels, when the tool said them; [] is none. */ efforts?: EngineEffort[] };
 
 /** The tools with a `models` command of their own (Kilo is OpenCode's fork: `kilo models [provider]`, 7.8.28). */
-const LISTS_ITSELF: Partial<Record<EngineTool, string[]>> = { kilo: ["models"], opencode: ["models"] };
+export const LISTS_ITSELF: Partial<Record<EngineTool, string[]>> = { kilo: ["models", "--verbose"], opencode: ["models", "--verbose"] };
 
 /** Long lists are grouped, free ones first: Kilo lists 322 models, ten of them free ("kilo/kilo-auto/free", "…:free"). */
 export const isFree = (m: { id: string; label: string }) => /(?:[:/]free$)|\(free\)/i.test(m.id) || /\bfree\b/i.test(m.label);
@@ -31,18 +32,43 @@ export function grouped(list: ListedModel[]): ListedModel[] {
   return [...free.map((m) => ({ ...m, group: "Free" })), ...list.filter((m) => !isFree(m)).map((m) => ({ ...m, group: "Other models" }))];
 }
 
-/** `kilo models` / `opencode models`: one `provider/model` a line, after a banner of block characters. */
+/**
+ * `kilo models` / `opencode models`: one `provider/model` a line, after a banner of block characters; with `--verbose`, its details as
+ * indented JSON under it. One whose details name no `variants` at all (an older version) has levels not known, not none.
+ */
 export function parseProviderModels(out: string): ListedModel[] {
   const seen = new Set<string>();
   const rows: ListedModel[] = [];
+  let row: ListedModel | null = null;
+  let details: string[] | null = null;
   for (const raw of out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split(/\r?\n/)) {
+    if (raw === "{") details = [];
+    if (details) {
+      details.push(raw);
+      if (raw !== "}") continue;
+      const efforts = variantLevels(details.join("\n"));
+      if (efforts && row) row.efforts = efforts;
+      details = null;
+      continue;
+    }
     const id = raw.trim();
+    row = null;
     if (!/^[\w.~@-]+\/[\w.~@:/+-]+$/.test(id) || seen.has(id)) continue;
     seen.add(id);
     // Read without Kilo's own prefix and its "~" (a model that follows its family's latest); ":free" is said by its heading.
-    rows.push({ id, label: id.replace(/^kilo\//, "").replace(/~/g, "").replace(/:free$/, "") });
+    row = { id, label: id.replace(/^kilo\//, "").replace(/~/g, "").replace(/:free$/, "") };
+    rows.push(row);
   }
   return rows.slice(0, 600);
+}
+
+function variantLevels(json: string): EngineEffort[] | null {
+  try {
+    const v = (JSON.parse(json) as { variants?: unknown }).variants;
+    return v && typeof v === "object" ? levelsIn(Object.keys(v).map((id) => ({ id, name: "" }))) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** How long a look may take: a tool that has to fetch its catalogue (Kilo from models.dev) can take a few seconds. */
@@ -115,8 +141,13 @@ async function look(tool: EngineTool): Promise<ListedModel[]> {
   if (!bin) return [];
   const own = LISTS_ITSELF[tool];
   if (own) {
-    const r = await runCli(bin, own, LOOK_MS).catch(() => null);
-    return r && r.code === 0 ? grouped(parseProviderModels(r.out)) : [];
+    // One from before `--verbose` lists them without.
+    for (const args of [own, own.slice(0, 1)]) {
+      const r = await runCli(bin, args, LOOK_MS).catch(() => null);
+      const list = r && r.code === 0 ? parseProviderModels(r.out) : [];
+      if (list.length) return grouped(list);
+    }
+    return [];
   }
   return grouped(await probeAcp(tool, bin));
 }
@@ -196,7 +227,8 @@ export async function openConversation(tool: EngineTool, bin: string, timeoutMs 
         } else if (m?.id === 1) {
           if (m.error) return end({ ok: false, error: String(m.error.message || "It couldn't open a conversation."), models: [] });
           const menu = modelMenu(m.result);
-          const models = menu ? menu.list.filter((c) => c.id).map((c) => ({ id: c.id, label: c.name || c.id })) : [];
+          const efforts = modelEfforts(m.result);
+          const models = menu ? menu.list.filter((c) => c.id).map((c) => ({ id: c.id, label: c.name || c.id, ...(Object.hasOwn(efforts, c.id) ? { efforts: efforts[c.id]! } : {}) })) : [];
           const sid = typeof m.result?.sessionId === "string" ? m.result.sessionId : "";
           end({ ok: true, models }, caps?.sessionCapabilities?.close && sid ? sid : undefined);
         }

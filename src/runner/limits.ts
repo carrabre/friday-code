@@ -8,6 +8,7 @@ import { ghBin } from "./workspace.js";
 import { readOtherTools, stillReading, type ToolAllowance } from "./tool-limits.js";
 import type { EngineTool } from "../types.js";
 import { ACCOUNT_TOOLS, accountDir, accountEnv, DEFAULT_ACCOUNT, isOut, listAccounts, preferredAccount, toolHome, type AccountTool } from "./accounts.js";
+import { claudeSettings } from "./claude-settings.js";
 
 /**
  * What each coding CLI says about its own limits, read on this machine.
@@ -537,6 +538,10 @@ export function askClaudeUsage(account?: string): Promise<void> {
     const bin = await findBin("claude");
     if (!bin) return;
     const l = await launcher(bin);
+    // On a settings file that signs it in (Bedrock, say), there is no plan to ask about: asked without the file, it would say the
+    // limits of a sign-in that isn't the one in use. The same with a file that can't be read.
+    const own = await claudeSettings(account).catch(() => undefined);
+    if (own === undefined || own?.signsIn) return;
     const cwd = probeDir();
     await mkdir(cwd, { recursive: true });
     const env: NodeJS.ProcessEnv = {
@@ -573,6 +578,11 @@ export function askClaudeUsage(account?: string): Promise<void> {
   probing = entry.read;
   claudeAsks.set(key, entry);
   return entry.read;
+}
+
+/** Its settings file changed (claude-settings.ts), and maybe with it whose limits they are: asked again at the next look. */
+export function forgetClaudeAsks(): void {
+  claudeAsks.clear();
 }
 
 /** A window's length, as a person says it. */
@@ -967,6 +977,8 @@ async function readClaudeStore(): Promise<{ windows: [string, ClaudeLimit][]; as
 
 /** One account's windows and its last answer ("" or none: the tool's own sign-in), the windows in the order they are shown. */
 async function readClaude(account?: string): Promise<{ windows: ClaudeLimit[]; asked: ClaudeAsked | null }> {
+  // On a settings file that signs it in, there is no plan's limit: what the plan last said is kept for when the file is let go.
+  if ((await claudeSettings(account).catch(() => null))?.signsIn) return { windows: [], asked: { at: Date.now(), plan: null, available: false } };
   const prefix = `${account ?? ""}|`;
   const store = await readClaudeStore();
   const asked = store.asked[account ?? ""] ?? null;

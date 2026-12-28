@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { hostApi } from "./local.js";
 import type { Identity } from "./storage.js";
+import { MenuButton } from "./ui.js";
 import type { ContextInfo, WindowChange } from "../runner/own-context.js";
 import "./own-context.css";
 
@@ -163,14 +164,14 @@ export function OwnContext({ identity, id, name, others }: { identity: Identity;
           <span>The model that writes the summary.</span>
         </div>
         <div className="oc-ctl">
-          <select className="oc-select" aria-label="Summarise with" value={prefs.summarizer} onChange={(e) => void save({ summarizer: e.target.value })}>
-            <option value="">Same model</option>
-            {others.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
+          <MenuButton
+            className="oc-select"
+            label="Summarise with"
+            text={others.find((o) => o.id === prefs.summarizer)?.name ?? "Same model"}
+            fit={180}
+            maxHeight={320}
+            items={() => [{ id: "", name: "Same model" }, ...others].map((o) => ({ label: o.name, checked: o.id === prefs.summarizer, onSelect: () => void save({ summarizer: o.id }) }))}
+          />
           {info.server === "llamacpp" && others.length > 0 && <p className="oc-note">llama.cpp keeps one model loaded at a time here, so another model costs a reload each time; the same model is quicker.</p>}
         </div>
       </div>

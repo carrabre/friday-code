@@ -30,6 +30,8 @@ export interface PushNote {
   kind: string;
   lane?: string;
   approval?: string;
+  /** What it asks, by the event that asked: a reply from the notification is tied to it, and it is taken down once that is over. */
+  seq?: number;
 }
 
 export interface PhonePushKV {
@@ -85,6 +87,7 @@ export function noteFor(item: Attention): PushNote {
     kind: item.kind,
     ...(item.lane ? { lane: item.lane } : {}),
     ...(item.approval ? { approval: item.approval } : {}),
+    ...(["approval", "question", "ask"].includes(item.kind) ? { seq: item.seq } : {}),
   };
 }
 
